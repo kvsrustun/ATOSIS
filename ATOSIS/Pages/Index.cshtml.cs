@@ -1,0 +1,3357 @@
+using System;
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Linq;
+using System.Text.Json;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.IO;
+using ATOSIS.Data;
+using ATOSIS.Models;
+using ATOSIS.Models.Dtos;
+using ATOSIS.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.Hosting;
+
+namespace ATOSIS.Pages
+{
+    public class IndexModel : PageModel
+    {
+        private readonly ILogService _logService;
+        private readonly IAcademicPointService _academicPointService;
+        private readonly IBildirimService _bildirimService;
+        private readonly AppDbContext _context;
+        private readonly ILogger<IndexModel> _logger;
+        private readonly IWebHostEnvironment _environment;
+        private readonly IYoksisService _yoksisService;
+        private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
+
+        private static string NormalizeYoksisAramaMetni(string adSoyad)
+        {
+            var t = (adSoyad ?? "").Trim();
+            if (t.Length == 0) return "";
+            var sb = new StringBuilder(t.Length);
+            foreach (var ch in t.Normalize(NormalizationForm.FormC))
+            {
+                if (char.IsWhiteSpace(ch)) continue;
+                sb.Append(char.ToUpper(ch, CultureInfo.GetCultureInfo("tr-TR")));
+            }
+            return sb.ToString();
+        }
+
+        private const int KomisyonTurBirimId = 1;
+        private const int KomisyonTurAtddikId = 2;
+        private const int KomisyonUyelikBaskanId = 1;
+        private const int KomisyonUyelikUyeId = 2;
+        private static Dictionary<int, (int MinT1, int MaxT1, int CountT1)> BuildFakulteBolumsuzBirimTurMinMax(IEnumerable<Komisyon> rows)
+        {
+            var d = new Dictionary<int, (int, int, int)>();
+            foreach (var g in rows
+                         .Where(k => k.FakulteId != null && k.BolumId == null && k.KomisyonTurId == KomisyonTurBirimId)
+                         .GroupBy(k => k.FakulteId!.Value))
+            {
+                var ids = g.Select(x => x.Id).ToList();
+                d[g.Key] = (ids.Min(), ids.Max(), ids.Count);
+            }
+            return d;
+        }
+
+        private static bool KomisyonAtddikSayilir(Komisyon? k, IReadOnlyDictionary<int, (int MinT1, int MaxT1, int CountT1)> bounds)
+        {
+            if (k == null) return false;
+            if (k.KomisyonTurId == KomisyonTurAtddikId) return true;
+            if (k.KomisyonTurId != KomisyonTurBirimId || k.BolumId != null || k.FakulteId == null) return false;
+            if (!bounds.TryGetValue(k.FakulteId.Value, out var b)) return false;
+            return b.CountT1 == 2 && b.MaxT1 > b.MinT1 && k.Id == b.MaxT1;
+        }
+
+        private static bool KomisyonBirimSayilir(Komisyon? k, IReadOnlyDictionary<int, (int MinT1, int MaxT1, int CountT1)> bounds)
+        {
+            if (k == null || k.KomisyonTurId != KomisyonTurBirimId) return false;
+            if (k.BolumId != null) return true;
+            if (k.FakulteId == null) return false;
+            if (!bounds.TryGetValue(k.FakulteId.Value, out var b)) return false;
+            if (b.CountT1 == 2 && b.MaxT1 > b.MinT1) return k.Id == b.MinT1;
+            return k.Id == b.MinT1;
+        }
+
+        private static List<int> KomisyonIdleriFakulteSekreterya(IReadOnlyList<Komisyon> fakulteRows, bool atddikModu)
+        {
+            var list = fakulteRows.Where(k => k.FakulteId != null).ToList();
+            var bounds = BuildFakulteBolumsuzBirimTurMinMax(list);
+            var tur2 = list.Where(k => k.KomisyonTurId == KomisyonTurAtddikId).Select(k => k.Id).ToList();
+            if (atddikModu)
+            {
+                if (tur2.Count > 0) return tur2;
+                foreach (var g in list.GroupBy(k => k.FakulteId!.Value))
+                {
+                    if (!bounds.TryGetValue(g.Key, out var b) || b.CountT1 != 2 || b.MaxT1 <= b.MinT1) continue;
+                    return new List<int> { b.MaxT1 };
+                }
+                return new List<int>();
+            }
+            var ids = new List<int>();
+            foreach (var k in list.Where(k => k.KomisyonTurId == KomisyonTurBirimId))
+            {
+                if (k.BolumId != null) { ids.Add(k.Id); continue; }
+                if (k.FakulteId.HasValue && bounds.TryGetValue(k.FakulteId.Value, out var b) && b.CountT1 == 2 && b.MaxT1 > b.MinT1 && k.Id == b.MaxT1)
+                    continue;
+                ids.Add(k.Id);
+            }
+            return ids;
+        }
+        private static bool TryParseDecimalFlexible(string? s, out decimal value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(s)) return false;
+            s = s.Trim().Replace('\u00a0', ' ');
+            if (decimal.TryParse(s, NumberStyles.Number, CultureInfo.InvariantCulture, out value))
+                return true;
+            return decimal.TryParse(s, NumberStyles.Number, CultureInfo.GetCultureInfo("tr-TR"), out value);
+        }
+
+        private static string FormatScoreInvariant(decimal? d) =>
+            d.HasValue ? d.Value.ToString("F2", CultureInfo.InvariantCulture) : "0.00";
+        private async Task<KomisyonUye?> ResolveActiveKomisyonUyeligiAsync(int kullaniciId, bool atddikRoluMu)
+        {
+            var list = await _context.KomisyonUyeleri
+                .Include(ku => ku.Komisyon)
+                .AsNoTracking()
+                .Where(ku => ku.KullaniciId == kullaniciId && ku.AktifMi == true) 
+                .ToListAsync();
+
+            if (list.Count == 0) return null;
+
+            var fakulteIds = list.Select(ku => ku.Komisyon?.FakulteId).Where(f => f.HasValue).Select(f => f!.Value).Distinct().ToList();
+            var allBoundsRows = await _context.Komisyonlar.AsNoTracking()
+                .Where(k => k.FakulteId != null && fakulteIds.Contains(k.FakulteId.Value))
+                .ToListAsync();
+            var bounds = BuildFakulteBolumsuzBirimTurMinMax(allBoundsRows);
+
+            if (atddikRoluMu)
+            {
+                foreach (var ku in list)
+                {
+                    if (KomisyonAtddikSayilir(ku.Komisyon, bounds)) return ku;
+                }
+                return null;
+            }
+
+            foreach (var ku in list.OrderBy(x => x.Komisyon?.Id ?? 0))
+            {
+                if (KomisyonBirimSayilir(ku.Komisyon, bounds)) return ku;
+            }
+            return null;
+        }
+
+        public string UserName { get; set; } = "";
+        public string UserUnvan { get; set; } = "";
+        public string UserRole { get; set; } = "";
+        public bool IsSuperUser { get; set; } = false;
+        public List<SystemLog> SystemLogs { get; set; } = new();
+        public bool IsKomisyonRole { get; set; } = false;
+        public bool IsKomisyonBaskani { get; set; } = false;
+        public bool BasvuruBasarili { get; set; } = false;
+        public bool ForceDashboardAfterLogin { get; set; }
+        public bool IsAtddikRole { get; set; } = false;
+        public bool IsSekreteryaRole { get; set; }
+        public bool IsAdminRole { get; set; }
+        public bool IsOversightRole { get; set; }
+        public SurecTakvimi AktifTakvim { get; set; }
+
+        [BindProperty(SupportsGet = true)]
+        public int? SelectedTakvimDonemId { get; set; }
+
+        public List<AkademikDonem> TumDonemler { get; set; }
+        public AkademikDonem AktifDonem { get; set; }
+
+        public bool IsOnSonucIlanBasladi => AktifTakvim != null && DateTime.Now >= AktifTakvim.OnSonucIlanBaslangic;
+        public bool IsBasvuruAcik => AktifTakvim != null && DateTime.Now >= AktifTakvim.BasvuruBaslangic && DateTime.Now <= AktifTakvim.BasvuruBitis;
+        public bool IsBirimIncelemeAcik => AktifTakvim != null && DateTime.Now >= AktifTakvim.BirimIncelemeBaslangic && DateTime.Now <= AktifTakvim.BirimIncelemeBitis;
+        public bool IsAtddikIncelemeAcik => AktifTakvim != null && DateTime.Now >= AktifTakvim.AtddikIlkIncelemeBaslangic && DateTime.Now <= AktifTakvim.AtddikIlkIncelemeBitis;
+        public bool IsItirazAcik => AktifTakvim != null && DateTime.Now >= AktifTakvim.OnSonucIlanTarihi && DateTime.Now >= AktifTakvim.ItirazBaslangic && DateTime.Now <= AktifTakvim.ItirazBitis;
+
+        public bool IsItirazDegerlendirmeAcik => AktifTakvim != null && DateTime.Now >= AktifTakvim.ItirazDegerlendirmeBaslangic && DateTime.Now <= AktifTakvim.ItirazDegerlendirmeBitis;
+
+        public int? CurrentKomisyonId { get; set; } = null;
+
+        public bool IsBirimEvrakTeslimAcik => AktifTakvim != null
+            && DateTime.Now >= AktifTakvim.BirimIncelemeBaslangic
+            && DateTime.Now <= AktifTakvim.BirimEvrakTeslimSon;
+
+        public List<RolDto> UserRoles { get; set; } = new List<RolDto>();
+        public DashboardStatsDto DashboardData { get; set; } = new DashboardStatsDto();
+        public List<BasvuruOzetDto> BasvuruListesi { get; set; } = new List<BasvuruOzetDto>();
+        public List<SidebarMenuItem> SidebarMenu { get; set; } = new List<SidebarMenuItem>();
+        public List<KomisyonKararSatiriDto> KomisyonKararlari { get; set; } = new List<KomisyonKararSatiriDto>();
+
+        public List<DonemOzetDto> DonemOzetleri { get; set; } = new();
+        public int? SekreteryaDonemFiltreId { get; set; }
+        public List<SekreteryaKullaniciSatirDto> SekreteryaKullaniciListesi { get; set; } = new();
+        public List<Komisyon> SekreteryaKomisyonlari { get; set; } = new();
+        public List<KomisyonUye> SekreteryaKomisyonUyeleri { get; set; } = new();
+        public List<KomisyonUyelikTur> KomisyonUyelikTurleriListesi { get; set; } = new();
+        public List<Kullanici> SekreteryaKullaniciSecimListesi { get; set; } = new();
+        public List<SekreteryaFakulteKararOzetDto> SekreteryaFakulteKararOzetleri { get; set; } = new();
+        /// <summary>Admin: Sekreterya rolü olmayan aktif kullanıcılar (dropdown ile atama).</summary>
+        public List<Kullanici> AdminSekreteryaEklenebilirKullanicilar { get; set; } = new();
+        public HashSet<int> AtddikKomisyonIdSet { get; set; } = new();
+        public Komisyon? BaskaninBirimKomisyonu { get; set; }
+        public List<KomisyonUye> BaskanBirimKomisyonUyeleri { get; set; } = new();
+        public List<Kullanici> BaskanBirimKullaniciSecimListesi { get; set; } = new();
+        public List<DonemMiniDto> IncomingDonemFiltreSecenekleri { get; set; } = new();
+        public List<Duyuru> Duyurular { get; set; } = new();
+
+        /// <summary>Admin paneli: Q1–Q4 katsayıları (SCI/SSCI/AHCI).</summary>
+        public List<AdminQSinifiRowDto> AdminQSinifSatirlari { get; set; } = new();
+        /// <summary>Admin paneli: ULAKBİM, Alan İndeksi, Diğer vb. indeks katsayıları.</summary>
+        public List<AdminIndeksKatsayiRowDto> AdminIndeksKatsayiSatirlari { get; set; } = new();
+        public List<Nitelik> AdminNitelikler { get; set; } = new();
+        public List<FaaliyetKategori> AdminFaaliyetKategorileri { get; set; } = new();
+
+        public IReadOnlyList<Unvan> Unvanlar { get; private set; } = new List<Unvan>();
+        public IReadOnlyList<Fakultesi> Alanlar { get; private set; } = new List<Fakultesi>();
+        public string MakaleLookupJson { get; private set; } = "null";
+
+        [BindProperty]
+        public int GirilenYil { get; set; }
+
+        public string HataMesaji { get; set; } = string.Empty;
+        public List<KomisyonUye> KomisyonUyeleriListesi { get; set; } = new List<KomisyonUye>();
+
+        public IndexModel(IAcademicPointService academicPointService, IBildirimService bildirimService, AppDbContext context, ILogger<IndexModel> logger, IWebHostEnvironment environment, IYoksisService yoksisService, ILogService logService)
+        {
+            _academicPointService = academicPointService;
+            _bildirimService = bildirimService;
+            _context = context;
+            _logger = logger;
+            _environment = environment;
+            _yoksisService = yoksisService;
+            _logService = logService;
+        }
+        private async Task LoadSurecTakvimiAsync(int? donemId = null)
+        {
+            TumDonemler = await _context.AkademikDonemler.OrderByDescending(d => d.Id).ToListAsync();
+
+            if (donemId.HasValue)
+            {
+                AktifTakvim = await _context.SurecTakvimleri.FirstOrDefaultAsync(t => t.DonemId == donemId.Value);
+                SelectedTakvimDonemId = donemId.Value;
+            }
+            else
+            {
+                var aktifDonem = await _context.AkademikDonemler.OrderByDescending(d => d.Id).FirstOrDefaultAsync(d => d.AktifMi)
+                                ?? await _context.AkademikDonemler.OrderByDescending(d => d.Id).FirstOrDefaultAsync();
+
+                if (aktifDonem != null)
+                {
+                    AktifTakvim = await _context.SurecTakvimleri.FirstOrDefaultAsync(t => t.DonemId == aktifDonem.Id);
+                    SelectedTakvimDonemId = aktifDonem.Id;
+                }
+            }
+        }
+
+        public async Task<IActionResult> OnPostSetDonemActiveAsync(int id)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+
+            var donemler = await _context.AkademikDonemler.ToListAsync();
+            foreach (var d in donemler)
+            {
+                d.AktifMi = (d.Id == id); 
+            }
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "ADMIN_AKTIF_DONEM_DEGISTIRME", $"Aktif akademik dönem ID:{id} olarak değiştirildi.", "AkademikDonemler", id); TempData["SekreteryaMesaj"] = "Seçilen dönem aktif edildi. Artık tüm yeni başvurular bu dönem üzerinden yapılacak.";
+            return RedirectToPage();
+        }
+
+        
+        public async Task<IActionResult> OnPostUpdateDonemInfoAsync(int id, string yeniAd)
+        {
+            yeniAd = (yeniAd ?? "").Trim();
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+            var donem = await _context.AkademikDonemler.FindAsync(id);
+            if (donem != null)
+            {
+                var eskiAd = donem.DonemAdi;
+                donem.DonemAdi = yeniAd;
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_DONEM_GUNCELLEME", $"Dönem adı değiştirildi: {eskiAd} -> {yeniAd}", "AkademikDonemler", id);
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostDeleteDonemAsync(int id)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+            var donem = await _context.AkademikDonemler.FindAsync(id);
+            if (donem != null)
+            {
+                var hasApps = await _context.Basvurular.AnyAsync(b => b.DonemId == id);
+                if (hasApps)
+                {
+                    TempData["HataMesaji"] = "Bu döneme ait başvurular olduğu için silemezsiniz.";
+                    return RedirectToPage();
+                }
+                _context.AkademikDonemler.Remove(donem);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_DONEM_SILME", $"Dönem silindi. ID: {id}");
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostCreateNewPeriodAsync(string donemAdi)
+        {
+            donemAdi = (donemAdi ?? "").Trim();
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+            var eskiDonemler = await _context.AkademikDonemler.ToListAsync();
+            eskiDonemler.ForEach(d => d.AktifMi = false);
+
+            var yeniDonem = new AkademikDonem { DonemAdi = donemAdi, AktifMi = true };
+            _context.AkademikDonemler.Add(yeniDonem);
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "ADMIN_DONEM_OLUSTURMA", $"Yeni dönem oluşturuldu: {donemAdi}");
+
+
+            var yeniTakvim = new SurecTakvimi
+            {
+                DonemId = yeniDonem.Id,
+                BasvuruBaslangic = DateTime.Now,
+                BasvuruBitis = DateTime.Now.AddDays(15),
+            };
+            _context.SurecTakvimleri.Add(yeniTakvim);
+            await _context.SaveChangesAsync();
+
+            TempData["SekreteryaMesaj"] = $"{donemAdi} başarıyla oluşturuldu. Takvimini aşağıdan düzenleyebilirsiniz.";
+            return RedirectToPage(new { SelectedTakvimDonemId = yeniDonem.Id });
+        }
+        public async Task<IActionResult> OnGetAsync([FromQuery] int? donemFilter = null)
+        {
+            Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+            Response.Headers["Pragma"] = "no-cache";
+            Response.Headers["Expires"] = "0";
+
+           
+            var userId = HttpContext.Session.GetInt32("UserId");
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId");
+
+            IsAtddikRole = selectedRolId == 4;
+
+            if (!userId.HasValue) { HttpContext.Session.Clear(); return RedirectToPage("/Login"); }
+
+            if (!selectedRolId.HasValue)
+            {
+                var userRoleCount = await _context.Kullanici_Roller.Where(kr => kr.KullaniciId == userId.Value).CountAsync();
+                if (userRoleCount > 1) { HttpContext.Session.Clear(); return RedirectToPage("/Login"); }
+                else if (userRoleCount == 1)
+                {
+                    var userRole = await _context.Kullanici_Roller.Include(kr => kr.Rol).FirstOrDefaultAsync(kr => kr.KullaniciId == userId.Value);
+                    if (userRole != null)
+                    {
+                        HttpContext.Session.SetInt32("SelectedRolId", userRole.RolId);
+                        HttpContext.Session.SetString("SelectedRolAdi", userRole.Rol.RolAdi);
+                        await HttpContext.Session.CommitAsync();
+                        selectedRolId = userRole.RolId;
+                    }
+                }
+                else { HttpContext.Session.Clear(); return RedirectToPage("/Login"); }
+            }
+
+            UserName = HttpContext.Session.GetString("UserName") ?? "";
+            UserUnvan = HttpContext.Session.GetString("UserUnvan") ?? "";
+            UserRole = HttpContext.Session.GetString("SelectedRolAdi") ?? "Rol Bilgisi Yok";
+
+            IsSekreteryaRole = selectedRolId == 6 || UserRole.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase);
+            IsAdminRole = selectedRolId == 5 || UserRole.Contains("Admin", StringComparison.OrdinalIgnoreCase);
+            IsOversightRole = IsSekreteryaRole || IsAdminRole;
+
+            IsSuperUser = selectedRolId == 7; // Veritabanında SuperUser rolünü 7 olarak varsayıyoruz
+
+            if (IsSuperUser)
+            {
+                // Son 100 hatayı çek
+                SystemLogs = await _context.SystemLogs
+                    .OrderByDescending(x => x.Timestamp)
+                    .Take(100)
+                    .ToListAsync();
+            }
+
+            if (IsOversightRole && donemFilter.HasValue)
+            {
+                if (donemFilter.Value <= 0)
+                    HttpContext.Session.Remove("SekreteryaDonemFilter");
+                else
+                    HttpContext.Session.SetInt32("SekreteryaDonemFilter", donemFilter.Value);
+                await HttpContext.Session.CommitAsync();
+            }
+
+            SekreteryaDonemFiltreId = HttpContext.Session.GetInt32("SekreteryaDonemFilter");
+
+            if (TempData["BasvuruBasarili"] != null)
+            {
+                BasvuruBasarili = true;
+            }
+
+            if (TempData["FreshLoginDashboard"] != null)
+            {
+                ForceDashboardAfterLogin = true;
+            }
+
+            IsKomisyonRole = UserRole.Contains("Komisyon") || UserRole.Contains("Birim") || UserRole.Contains("Yönetici") || UserRole.Contains("Admin")
+                || UserRole.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase);
+
+            UserRoles = await _context.Kullanici_Roller
+                .Where(kr => kr.KullaniciId == userId.Value)
+                .Include(kr => kr.Rol)
+                .Select(kr => new RolDto { RolId = kr.RolId, RolAdi = kr.Rol.RolAdi })
+                .ToListAsync();
+
+            if (selectedRolId.HasValue) ViewData["SeciliRolId"] = selectedRolId.Value;
+
+            Unvanlar = await _context.Unvanlar.AsNoTracking().OrderBy(u => u.UnvanAdi).ToListAsync();
+            Alanlar = await _context.Fakulteler.AsNoTracking().OrderBy(f => f.FakultesiAdi).ToListAsync();
+
+            var lookups = await _academicPointService.GetMakaleLookupsAsync();
+            MakaleLookupJson = JsonSerializer.Serialize(lookups, _jsonOptions);
+
+            AktifDonem = await _context.AkademikDonemler.FirstOrDefaultAsync(d => d.AktifMi)
+
+            ?? await _context.AkademikDonemler.OrderByDescending(d => d.Id).FirstOrDefaultAsync();
+
+            await LoadRealDashboardDataAsync(userId.Value);
+
+            await LoadBaskanBirimKomisyonYonetimAsync(userId.Value);
+
+            if (IsKomisyonRole || IsAtddikRole)
+            {
+                IncomingDonemFiltreSecenekleri = await _context.AkademikDonemler.AsNoTracking()
+                    .OrderByDescending(d => d.Id)
+                    .Select(d => new DonemMiniDto { Id = d.Id, Ad = d.DonemAdi })
+                    .ToListAsync();
+            }
+
+            IQueryable<KomisyonUye> komisyonUyeleriQuery = _context.Set<KomisyonUye>()
+    .Include(k => k.Kullanici).ThenInclude(u => u.Unvan)
+    .Include(k => k.UyelikTuru)
+    .Include(k => k.Komisyon).ThenInclude(km => km.Fakultesi)
+    .Include(k => k.Komisyon).ThenInclude(km => km.Bolum)
+    .Where(k => k.AktifMi == true); 
+
+            if ((IsKomisyonRole || IsAtddikRole) && !IsOversightRole && CurrentKomisyonId.HasValue)
+            {
+                komisyonUyeleriQuery = komisyonUyeleriQuery
+                    .Where(k => k.KomisyonId == CurrentKomisyonId.Value);
+            }
+
+            KomisyonUyeleriListesi = await komisyonUyeleriQuery.ToListAsync();
+
+            if (IsKomisyonRole || IsAtddikRole)
+            {
+                await LoadKomisyonKararlariAsync();
+            }
+
+            if (IsOversightRole || IsSuperUser)
+            {
+                await LoadSekreteryaDonemOzetleriAsync();
+                await LoadSekreteryaKullaniciListesiAsync();
+                await LoadSekreteryaKomisyonYonetimAsync();
+                await LoadSekreteryaFakulteKararPanosuAsync();
+            }
+
+            if (IsAdminRole)
+            {
+                await LoadAdminKatsayiPanelAsync();
+                await LoadAdminSekreteryaAtamaListesiAsync();
+            }
+
+            Duyurular = await _context.Duyurular.AsNoTracking()
+                .OrderByDescending(d => d.OlusturmaTarihi)
+                .Take(50)
+                .ToListAsync();
+
+            return Page();
+        }
+
+        private bool CurrentUserIsSekreterya()
+        {
+            var rid = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            var rad = HttpContext.Session.GetString("SelectedRolAdi") ?? "";
+            return rid == 6 || rad.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool CurrentUserIsAdmin()
+        {
+            var rid = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            var rad = HttpContext.Session.GetString("SelectedRolAdi") ?? "";
+            return rid == 5 || rad.Contains("Admin", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Sekreterya veya sistem yöneticisi — aynı idari panel yetkileri.</summary>
+        private bool CurrentUserIsOversight() => CurrentUserIsSekreterya() || CurrentUserIsAdmin();
+
+        public async Task<IActionResult> OnPostSaveFileNoteAsync(int fileId, string note)
+        {
+            note = (note ?? "").Trim();
+            var userId = HttpContext.Session.GetInt32("UserId");
+            var currentUserName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Üye";
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+
+            if (!userId.HasValue || (CurrentUserIsSekreterya() && !CurrentUserIsAdmin()))
+                return new JsonResult(new { success = false, message = "Yetkisiz." });
+
+            if (note.Length < 10)
+                return new JsonResult(new { success = false, message = "Revize notu en az 10 karakter olmalıdır." });
+
+            await LoadSurecTakvimiAsync();
+
+            if (selectedRolId == 4)
+            {
+                if (!IsAtddikIncelemeAcik && !IsItirazDegerlendirmeAcik)
+                    return new JsonResult(new { success = false, message = "ATDDİK değerlendirme takvimi dışında işlem yapılamaz." });
+            }
+            else if (selectedRolId == 3)
+            {
+                if (!IsBirimIncelemeAcik)
+                    return new JsonResult(new { success = false, message = "Birim inceleme süreci kapalıdır. İşlem yapılamaz." });
+            }
+
+            var dosya = await _context.BasvuruDosyalari
+                .Include(d => d.Basvuru)
+                .ThenInclude(b => b != null ? b.Kullanici : null)
+                .FirstOrDefaultAsync(d => d.Id == fileId);
+
+            if (dosya == null) return new JsonResult(new { success = false });
+
+            if (selectedRolId == 3)
+            {
+                var currentUser = await _context.Kullanicilar.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId.Value);
+                if (dosya.Basvuru?.Kullanici?.FakultesiId != currentUser?.FakultesiId)
+                    return new JsonResult(new { success = false, message = "Bu belge üzerinde işlem yetkiniz yok." });
+            }
+
+            dosya.RevizeNotu = $"({currentUserName}) " + note;
+
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "DOSYA_NOTU_KAYDET", $"Dosya (ID:{fileId}) için revize notu kaydedildi. Not: {dosya.RevizeNotu}", "BasvuruDosyalari", fileId);
+            return new JsonResult(new { success = true });
+        }
+
+        public async Task<IActionResult> OnPostUpdateTakvimAsync(SurecTakvimi takvim)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+
+            var mevcut = await _context.Set<SurecTakvimi>().FirstOrDefaultAsync(t => t.Id == takvim.Id);
+
+            if (mevcut != null)
+            {
+                mevcut.BasvuruBaslangic = takvim.BasvuruBaslangic;
+                mevcut.BasvuruBitis = takvim.BasvuruBitis;
+
+                mevcut.BirimIncelemeBaslangic = takvim.BirimIncelemeBaslangic;
+                mevcut.BirimIncelemeBitis = takvim.BirimIncelemeBitis;
+
+                mevcut.BirimEvrakTeslimBaslangic = takvim.BirimEvrakTeslimBaslangic;
+                mevcut.BirimEvrakTeslimBitis = takvim.BirimEvrakTeslimBitis;
+                mevcut.BirimEvrakTeslimSon = takvim.BirimEvrakTeslimBitis; 
+
+                mevcut.AtddikIlkIncelemeBaslangic = takvim.AtddikIlkIncelemeBaslangic;
+                mevcut.AtddikIlkIncelemeBitis = takvim.AtddikIlkIncelemeBitis;
+
+                mevcut.OnSonucIlanBaslangic = takvim.OnSonucIlanBaslangic;
+                mevcut.OnSonucIlanBitis = takvim.OnSonucIlanBitis;
+                mevcut.OnSonucIlanTarihi = takvim.OnSonucIlanBaslangic; 
+
+                mevcut.ItirazBaslangic = takvim.ItirazBaslangic;
+                mevcut.ItirazBitis = takvim.ItirazBitis;
+
+                mevcut.ItirazDegerlendirmeBaslangic = takvim.ItirazDegerlendirmeBaslangic;
+                mevcut.ItirazDegerlendirmeBitis = takvim.ItirazDegerlendirmeBitis;
+                mevcut.KesinSonucIlanTarihi = takvim.KesinSonucIlanTarihi;
+
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_TAKVIM_GUNCELLEME", $"{takvim.DonemId} nolu dönemin süreç takvimi değiştirildi.", "SurecTakvimleri", takvim.Id);
+                TempData["SekreteryaMesaj"] = "Süreç takvimi başarıyla güncellendi.";
+            }
+
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostSubmitObjectionAsync(int basvuruId, string aciklama)
+        {
+            aciklama = (aciklama ?? "").Trim();
+            await LoadSurecTakvimiAsync();
+            if (!IsItirazAcik) return BadRequest("İtiraz süreci dışındasınız.");
+
+
+
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            var basvuru = await _context.Basvurular
+                .FirstOrDefaultAsync(b => b.Id == basvuruId && b.KullaniciId == userId.Value);
+
+            if (basvuru == null || (basvuru.DurumId != 3 && basvuru.DurumId != 4)) return RedirectToPage();
+
+            var eskiOylar = _context.KomisyonDegerlendirmeleri
+                .Where(kd => kd.BasvuruId == basvuruId && kd.KomisyonUye.Komisyon.KomisyonTurId == 2);
+            _context.KomisyonDegerlendirmeleri.RemoveRange(eskiOylar);
+
+            basvuru.DurumId = 7;
+
+            _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+            {
+                BasvuruId = basvuruId,
+                Aciklama = "PERSONEL İTİRAZI: " + aciklama,
+                IslemTarihi = DateTime.Now,
+                DurumId = 7
+            });
+            basvuru.OlusturulmaTarihi = DateTime.Now;
+            await _context.SaveChangesAsync();
+            await _bildirimService.BildirItirazGeldiAsync(basvuru);
+            await _logService.LogYazAsync(userId, "BASVURU_ITIRAZ", $"Kullanıcı nihai karara itiraz etti. Gerekçe: {aciklama}", "Basvurular", basvuruId);
+            TempData["Mesaj"] = "İtirazınız iletildi. ATDDİK tarafından yeniden incelenecektir.";
+            return RedirectToPage();
+        }
+
+        private async Task LoadSekreteryaDonemOzetleriAsync()
+        {
+            var countRows = await _context.Basvurular.AsNoTracking()
+                .GroupBy(b => b.DonemId)
+                .Select(g => new { DonemId = g.Key, Sayi = g.Count() })
+                .ToListAsync();
+            var countMap = countRows.ToDictionary(x => x.DonemId, x => x.Sayi);
+            var donemler = await _context.AkademikDonemler.AsNoTracking().OrderByDescending(d => d.Id).ToListAsync();
+            DonemOzetleri = donemler.Select(d => new DonemOzetDto
+            {
+                Id = d.Id,
+                DonemAdi = d.DonemAdi,
+                BasvuruSayisi = countMap.TryGetValue(d.Id, out var n) ? n : 0
+            }).ToList();
+        }
+        private async Task LoadSekreteryaKullaniciListesiAsync()
+        {
+            var users = await _context.Kullanicilar.AsNoTracking()
+                .Include(u => u.Unvan)
+                .Include(u => u.Fakultesi)
+                .Include(u => u.Bolum)
+                .OrderBy(u => u.Soyad)
+                .ThenBy(u => u.Ad)
+                .ToListAsync();
+            var roller = await _context.Kullanici_Roller.AsNoTracking().Include(kr => kr.Rol).ToListAsync();
+            var basvuranIds = await _context.Basvurular.AsNoTracking()
+                .Select(b => b.KullaniciId)
+                .Distinct()
+                .ToListAsync();
+
+            SekreteryaKullaniciListesi = users.Select(u => new SekreteryaKullaniciSatirDto
+            {
+                Id = u.Id,
+                AdSoyad = $"{u.Ad} {u.Soyad}".Trim(),
+                Email = u.Email,
+                Unvan = u.Unvan?.UnvanAdi ?? "-",
+                Fakulte = u.Fakultesi?.FakultesiAdi ?? "-",
+                Bolum = u.Bolum?.BolumAdi ?? "-",
+                Aktif = u.Aktif,
+                RollerMetni = string.Join(", ", roller.Where(kr => kr.KullaniciId == u.Id).Select(kr => kr.Rol != null ? kr.Rol.RolAdi : "")),
+                SekreteryaRoluVar = roller.Any(kr => kr.KullaniciId == u.Id && kr.RolId == 6),
+                BasvuruYapmisMi = basvuranIds.Contains(u.Id)
+            }).ToList();
+        }
+
+        private async Task LoadSekreteryaFakulteKararPanosuAsync()
+        {
+            var komisyonlar = await _context.Komisyonlar.AsNoTracking()
+                .Where(k => k.FakulteId != null)
+                .ToListAsync();
+            var fakulteIds = komisyonlar.Select(k => k.FakulteId!.Value).Distinct().ToList();
+            if (fakulteIds.Count == 0)
+            {
+                SekreteryaFakulteKararOzetleri = new List<SekreteryaFakulteKararOzetDto>();
+                return;
+            }
+
+            var fakulteler = await _context.Fakulteler.AsNoTracking()
+                .Where(f => fakulteIds.Contains(f.Id))
+                .OrderBy(f => f.FakultesiAdi)
+                .ToListAsync();
+
+            SekreteryaFakulteKararOzetleri = fakulteler.Select(f =>
+            {
+                var fk = komisyonlar.Where(k => k.FakulteId == f.Id).ToList();
+                var hasAtddik = KomisyonIdleriFakulteSekreterya(fk, true).Count > 0;
+                var hasBirim = KomisyonIdleriFakulteSekreterya(fk, false).Count > 0;
+                return new SekreteryaFakulteKararOzetDto
+                {
+                    FakulteId = f.Id,
+                    FakulteAdi = f.FakultesiAdi ?? "",
+                    HasAtddikKomisyon = hasAtddik,
+                    HasBirimKomisyon = hasBirim
+                };
+            }).ToList();
+        }
+
+        private async Task<int?> ResolveBirimBaskanYonetilebilirKomisyonIdAsync(int kullaniciId)
+        {
+            var baskanAdaylari = await _context.KomisyonUyeleri
+                .AsNoTracking()
+                .Include(ku => ku.Komisyon)
+                .Where(ku => ku.KullaniciId == kullaniciId && ku.AktifMi && ku.UyelikTuruId == KomisyonUyelikBaskanId)
+                .ToListAsync();
+            if (baskanAdaylari.Count == 0) return null;
+
+            var fakulteIds = baskanAdaylari
+                .Select(ku => ku.Komisyon?.FakulteId)
+                .Where(f => f.HasValue)
+                .Select(f => f!.Value)
+                .Distinct()
+                .ToList();
+            if (fakulteIds.Count == 0) return null;
+
+            var allForBounds = await _context.Komisyonlar.AsNoTracking()
+                .Where(k => k.FakulteId != null && fakulteIds.Contains(k.FakulteId.Value))
+                .ToListAsync();
+
+            foreach (var ku in baskanAdaylari)
+            {
+                var k = ku.Komisyon;
+                if (k == null || k.FakulteId == null) continue;
+                var bounds = BuildFakulteBolumsuzBirimTurMinMax(allForBounds.Where(x => x.FakulteId == k.FakulteId));
+                if (KomisyonBirimSayilir(k, bounds)) return k.Id;
+            }
+
+            return null;
+        }
+
+        private async Task LoadBaskanBirimKomisyonYonetimAsync(int userId)
+        {
+            BaskaninBirimKomisyonu = null;
+            BaskanBirimKomisyonUyeleri = new List<KomisyonUye>();
+            BaskanBirimKullaniciSecimListesi = new List<Kullanici>();
+
+            var komisyonId = await ResolveBirimBaskanYonetilebilirKomisyonIdAsync(userId);
+            if (!komisyonId.HasValue) return;
+
+            BaskaninBirimKomisyonu = await _context.Komisyonlar.AsNoTracking()
+                .Include(k => k.Fakultesi)
+                .Include(k => k.Bolum)
+                .Include(k => k.KomisyonTur)
+                .FirstOrDefaultAsync(k => k.Id == komisyonId.Value);
+
+            if (BaskaninBirimKomisyonu == null) return;
+
+            BaskanBirimKomisyonUyeleri = await _context.KomisyonUyeleri
+                .Include(ku => ku.Kullanici).ThenInclude(u => u!.Unvan)
+                .Include(ku => ku.UyelikTuru)
+                .Where(ku => ku.KomisyonId == komisyonId.Value && ku.AktifMi)
+                .OrderBy(ku => ku.UyelikTuruId)
+                .ThenBy(ku => ku.Id)
+                .ToListAsync();
+
+            var aktifUyeIdleri = await _context.KomisyonUyeleri
+                .Where(ku => ku.AktifMi)
+                .Select(ku => ku.KullaniciId)
+                .Distinct()
+                .ToListAsync();
+
+            var kom = BaskaninBirimKomisyonu;
+            var q = _context.Kullanicilar.AsNoTracking()
+                .Where(u => u.Aktif && !aktifUyeIdleri.Contains(u.Id));
+
+            if (kom.FakulteId.HasValue)
+                q = q.Where(u => u.FakultesiId == kom.FakulteId.Value);
+            if (kom.BolumId.HasValue)
+                q = q.Where(u => u.BolumId == kom.BolumId.Value);
+
+            BaskanBirimKullaniciSecimListesi = await q
+                .OrderBy(u => u.Soyad)
+                .ThenBy(u => u.Ad)
+                .ToListAsync();
+        }
+
+        private async Task LoadSekreteryaKomisyonYonetimAsync()
+        {
+            SekreteryaKomisyonlari = await _context.Komisyonlar.AsNoTracking()
+                .Include(k => k.KomisyonTur)
+                .Include(k => k.Fakultesi)
+                .Include(k => k.Bolum)
+                .OrderBy(k => k.FakulteId ?? int.MaxValue)
+                .ThenBy(k => k.KomisyonTurId)
+                .ThenBy(k => k.Id)
+                .ToListAsync();
+
+            SekreteryaKomisyonUyeleri = await _context.KomisyonUyeleri
+                .Include(ku => ku.Kullanici).ThenInclude(u => u!.Unvan)
+                .Include(ku => ku.UyelikTuru)
+                .Include(ku => ku.Komisyon)
+                .Where(ku => ku.AktifMi == true)
+                .OrderBy(ku => ku.KomisyonId)
+                .ThenBy(ku => ku.Id)
+                .ToListAsync();
+
+            KomisyonUyelikTurleriListesi = await _context.KomisyonUyelikTurleri.AsNoTracking()
+                .OrderBy(t => t.Id)
+                .ToListAsync();
+
+            var aktifUyeIdleri = await _context.KomisyonUyeleri
+                .Where(ku => ku.AktifMi == true)
+                .Select(ku => ku.KullaniciId)
+                .Distinct()
+                .ToListAsync();
+
+            var sessionUserId = HttpContext.Session.GetInt32("UserId");
+
+            SekreteryaKullaniciSecimListesi = await _context.Kullanicilar.AsNoTracking()
+                .Where(u => u.Aktif
+                       && !aktifUyeIdleri.Contains(u.Id)
+                       && u.Id != sessionUserId) 
+                .OrderBy(u => u.Soyad)
+                .ThenBy(u => u.Ad)
+                .ToListAsync();
+            AtddikKomisyonIdSet.Clear();
+            foreach (var g in SekreteryaKomisyonlari.Where(k => k.FakulteId != null).GroupBy(k => k.FakulteId!.Value))
+            {
+                foreach (var id in KomisyonIdleriFakulteSekreterya(g.ToList(), true))
+                    AtddikKomisyonIdSet.Add(id);
+            }
+        }
+
+        private async Task LoadAdminSekreteryaAtamaListesiAsync()
+        {
+            var sekreteryaKullaniciIdleri = await _context.Kullanici_Roller.AsNoTracking()
+                .Where(kr => kr.RolId == 6)
+                .Select(kr => kr.KullaniciId)
+                .Distinct()
+                .ToListAsync();
+
+            AdminSekreteryaEklenebilirKullanicilar = await _context.Kullanicilar.AsNoTracking()
+                .Where(u => u.Aktif && !sekreteryaKullaniciIdleri.Contains(u.Id))
+                .OrderBy(u => u.Soyad)
+                .ThenBy(u => u.Ad)
+                .ToListAsync();
+        }
+
+        private async Task LoadAdminKatsayiPanelAsync()
+        {
+            var qRows = await _context.QSiniflari.AsNoTracking()
+                .Include(q => q.Indeks)
+                .OrderBy(q => q.IndeksId)
+                .ThenBy(q => q.QSinifiAdi)
+                .ToListAsync();
+            AdminQSinifSatirlari = qRows.Select(q => new AdminQSinifiRowDto
+            {
+                Id = q.Id,
+                IndeksAdi = q.Indeks?.IndeksAdi ?? "",
+                QSinifi = q.QSinifiAdi ?? "",
+                Katsayi = q.Katsayi
+            }).ToList();
+
+            var ikRows = await _context.IndeksKatsayilari.AsNoTracking()
+                .Include(ik => ik.Indeks)
+                .OrderBy(ik => ik.IndeksId)
+                .ToListAsync();
+            AdminIndeksKatsayiSatirlari = ikRows.Select(ik => new AdminIndeksKatsayiRowDto
+            {
+                Id = ik.Id,
+                IndeksAdi = ik.Indeks?.IndeksAdi ?? "",
+                Katsayi = ik.Katsayi
+            }).ToList();
+
+            AdminNitelikler = await _context.Nitelikler.AsNoTracking().OrderBy(n => n.NitelikAdi).ToListAsync();
+            AdminFaaliyetKategorileri = await _context.FaaliyetKategorileri.AsNoTracking().OrderBy(f => f.KategoriAdi).ToListAsync();
+        }
+
+        public async Task<IActionResult> OnPostAdminUpdateUnvanKatsayiAsync(int id, string katsayi)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+
+            if (!CurrentUserIsAdmin()) return Forbid();
+            if (!TryParseDecimalFlexible(katsayi, out var v)) return RedirectToPage();
+            var row = await _context.Unvanlar.FindAsync(id);
+            if (row != null)
+            {
+                row.Katsayi = Math.Round(v, 2, MidpointRounding.AwayFromZero);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_KATSAYI_GUNCELLEME", $"Unvan ID:{id} katsayısı {katsayi} yapıldı.", "Unvanlar", id);
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostAdminUpdateNitelikKatsayiAsync(int id, string katsayi)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsAdmin()) return Forbid();
+            if (!TryParseDecimalFlexible(katsayi, out var v)) return RedirectToPage();
+            var row = await _context.Nitelikler.FindAsync(id);
+            if (row != null)
+            {
+                row.Katsayi = Math.Round(v, 2, MidpointRounding.AwayFromZero);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_KATSAYI_GUNCELLEME", $"Nitelik ID:{id} katsayısı {katsayi} yapıldı.", "Nitelikler", id);
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostAdminUpdateQSinifiKatsayiAsync(int id, string katsayi)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsAdmin()) return Forbid();
+            if (!TryParseDecimalFlexible(katsayi, out var v)) return RedirectToPage();
+            var row = await _context.QSiniflari.FindAsync(id);
+            if (row != null)
+            {
+                row.Katsayi = Math.Round(v, 2, MidpointRounding.AwayFromZero);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_KATSAYI_GUNCELLEME", $"Q Sınıfı ID:{id} yeni katsayı: {katsayi}", "QSiniflari", id);
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostAdminUpdateIndeksKatsayiAsync(int id, string katsayi)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsAdmin()) return Forbid();
+            if (!TryParseDecimalFlexible(katsayi, out var v)) return RedirectToPage();
+            var row = await _context.IndeksKatsayilari.FindAsync(id);
+            if (row != null)
+            {
+                row.Katsayi = Math.Round(v, 2, MidpointRounding.AwayFromZero);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_KATSAYI_GUNCELLEME", $"İndeks ID:{id} yeni katsayı: {katsayi}", "IndeksKatsayilari", id);
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostAdminUpdateFaaliyetKategoriMaksAsync(int id, string maksimumPuan)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsAdmin()) return Forbid();
+            if (!TryParseDecimalFlexible(maksimumPuan, out var v)) return RedirectToPage();
+            var row = await _context.FaaliyetKategorileri.FindAsync(id);
+            if (row != null)
+            {
+                row.MaksimumPuan = Math.Round(v, 2, MidpointRounding.AwayFromZero);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "ADMIN_KATSAYI_GUNCELLEME", $"Faaliyet Kategori ID:{id} için yeni tavan puan: {maksimumPuan}", "FaaliyetKategorileri", id);
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostAdminAssignSekreteryaRolAsync(int kullaniciId)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsAdmin()) return Forbid();
+            var userExists = await _context.Kullanicilar.AnyAsync(u => u.Id == kullaniciId);
+            if (!userExists) return RedirectToPage();
+            var exists = await _context.Kullanici_Roller.AnyAsync(x => x.KullaniciId == kullaniciId && x.RolId == 6);
+            if (!exists)
+            {
+                _context.Kullanici_Roller.Add(new Kullanici_Roller { KullaniciId = kullaniciId, RolId = 6 });
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "YONETICI_ROL_ATAMA", $"Kullanıcı ID:{kullaniciId} kişisine Sekreterya rolü verildi.");
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostAdminRemoveSekreteryaRolAsync(int kullaniciId)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsAdmin()) return Forbid();
+            var rows = await _context.Kullanici_Roller.Where(x => x.KullaniciId == kullaniciId && x.RolId == 6).ToListAsync();
+            if (rows.Count > 0)
+            {
+                _context.Kullanici_Roller.RemoveRange(rows);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "YONETICI_ROL_ALMA", $"Kullanıcı ID:{kullaniciId} kişisinin Sekreterya rolü geri alındı.");
+            }
+            return RedirectToPage();
+        }
+
+        private static string? NormalizeYardimciUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return null;
+            var t = url.Trim();
+            if (t.Length > 2000) t = t[..2000];
+            if (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return t;
+            return "https://" + t;
+        }
+
+        private static bool YardimciGirisGecerli(string baslik, string? icerik, string? url)
+        {
+            if (string.IsNullOrWhiteSpace(baslik)) return false;
+            var ic = icerik?.Trim() ?? "";
+            var u = url?.Trim() ?? "";
+            return ic.Length > 0 || u.Length > 0;
+        }
+
+        public async Task<IActionResult> OnGetSekreteryaYardimciEntryAsync(int id)
+        {
+            if (!CurrentUserIsOversight()) return Unauthorized();
+            var d = await _context.Duyurular.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id);
+            if (d == null) return NotFound();
+            return new JsonResult(new { id = d.Id, baslik = d.Baslik, icerik = d.Icerik, url = d.Url ?? "" });
+        }
+
+        public async Task<IActionResult> OnPostSekreteryaAddDuyuruAsync(string baslik, string? icerik, string? url)
+        {
+            baslik = (baslik ?? "").Trim();
+            icerik = (icerik ?? "").Trim();
+
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+            if (!YardimciGirisGecerli(baslik, icerik, url))
+            {
+                TempData["SekreteryaMesaj"] = "Başlık zorunludur; ayrıca metin veya bağlantıdan en az biri dolu olmalıdır.";
+                return RedirectToPage();
+            }
+            _context.Duyurular.Add(new Duyuru
+            {
+                Baslik = baslik.Trim(),
+                Icerik = (icerik ?? "").Trim(),
+                Url = NormalizeYardimciUrl(url),
+                OlusturmaTarihi = DateTime.Now
+            });
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "SEKRETERYA_DUYURU_EKLE", $"Duyuru eklendi: {baslik}");
+            TempData["SekreteryaMesaj"] = "Kayıt eklendi.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostSekreteryaUpdateDuyuruAsync(int id, string baslik, string? icerik, string? url)
+        {
+            baslik = (baslik ?? "").Trim();
+            icerik = (icerik ?? "").Trim();
+
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+            if (!YardimciGirisGecerli(baslik, icerik, url))
+            {
+                TempData["SekreteryaMesaj"] = "Başlık zorunludur; ayrıca metin veya bağlantıdan en az biri dolu olmalıdır.";
+                return RedirectToPage();
+            }
+            var d = await _context.Duyurular.FindAsync(id);
+            if (d == null) return RedirectToPage();
+            d.Baslik = baslik.Trim();
+            d.Icerik = (icerik ?? "").Trim();
+            d.Url = NormalizeYardimciUrl(url);
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "SEKRETERYA_DUYURU_GUNCELLE", $"Duyuru güncellendi: {baslik}", "Duyurular", id);
+            TempData["SekreteryaMesaj"] = "Kayıt güncellendi.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostSekreteryaDeleteDuyuruAsync(int id)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+            var d = await _context.Duyurular.FindAsync(id);
+            if (d != null)
+            {
+                _context.Duyurular.Remove(d);
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "SEKRETERYA_DUYURU_SILME", $"Duyuru silindi. ID: {id}", "Duyurular", id);
+                TempData["SekreteryaMesaj"] = "Kayıt silindi.";
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostSekreteryaAddKomisyonUyeAsync(int komisyonId, int kullaniciId, int uyelikTuruId)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!CurrentUserIsOversight()) return Forbid();
+
+            var mevcutKayit = await _context.KomisyonUyeleri
+                .FirstOrDefaultAsync(ku => ku.KomisyonId == komisyonId && ku.KullaniciId == kullaniciId);
+
+            if (mevcutKayit != null)
+            {
+                if (mevcutKayit.AktifMi)
+                {
+                    TempData["SekreteryaMesaj"] = "Bu kullanıcı zaten bu komisyonda aktif üye.";
+                    return RedirectToPage();
+                }
+                else
+                {
+                    mevcutKayit.AktifMi = true;
+                    mevcutKayit.UyelikTuruId = uyelikTuruId;
+                }
+            }
+            else
+            {
+                _context.KomisyonUyeleri.Add(new KomisyonUye
+                {
+                    KomisyonId = komisyonId,
+                    KullaniciId = kullaniciId,
+                    UyelikTuruId = uyelikTuruId,
+                    AktifMi = true
+                });
+            }
+            var kom = await _context.Komisyonlar.FindAsync(komisyonId);
+            var ayniFakulteKomisyonlari = await _context.Komisyonlar.AsNoTracking()
+                .Where(k => k.FakulteId != null && kom != null && k.FakulteId == kom.FakulteId).ToListAsync();
+            var bounds = BuildFakulteBolumsuzBirimTurMinMax(ayniFakulteKomisyonlari);
+            var atddikKomisyonuMu = KomisyonAtddikSayilir(kom, bounds);
+            var atanacakRolId = atddikKomisyonuMu ? 4 : 3;
+
+            var rolMevcutMu = await _context.Kullanici_Roller.AnyAsync(x => x.KullaniciId == kullaniciId && x.RolId == atanacakRolId);
+            if (!rolMevcutMu)
+            {
+                _context.Kullanici_Roller.Add(new Kullanici_Roller { KullaniciId = kullaniciId, RolId = atanacakRolId });
+            }
+
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "KOMISYON_UYE_EKLE", $"Kullanıcı ID:{kullaniciId}, Komisyon ID:{komisyonId} bünyesine eklendi.");
+            TempData["SekreteryaMesaj"] = "Üye başarıyla eklendi / tekrar aktif edildi.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostSekreteryaRemoveKomisyonUyeAsync(int komisyonUyeId)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+
+            if (!CurrentUserIsOversight()) return Forbid();
+
+            var row = await _context.KomisyonUyeleri.FindAsync(komisyonUyeId);
+
+            if (row != null)
+            {
+                var kullaniciId = row.KullaniciId;
+
+                row.AktifMi = false;
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "KOMISYON_UYE_CIKAR", $"Komisyon Üye Kaydı ID:{komisyonUyeId} pasif yapıldı.");
+                var baskaAktifKomisyonuVarMi = await _context.KomisyonUyeleri
+                    .AnyAsync(ku => ku.KullaniciId == kullaniciId && ku.AktifMi == true);
+
+                if (!baskaAktifKomisyonuVarMi)
+                {
+                    var silinecekRoller = await _context.Kullanici_Roller
+                        .Where(kr => kr.KullaniciId == kullaniciId && (kr.RolId == 3 || kr.RolId == 4))
+                        .ToListAsync();
+
+                    if (silinecekRoller.Any())
+                    {
+                        _context.Kullanici_Roller.RemoveRange(silinecekRoller);
+                        await _context.SaveChangesAsync();
+                    }
+                }
+                TempData["SekreteryaMesaj"] = "Üye komisyondan pasife alındı.";
+            }
+
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostBaskanBirimUyeEkleAsync(int kullaniciId)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+            if (CurrentUserIsOversight()) return Forbid();
+
+            var komisyonId = await ResolveBirimBaskanYonetilebilirKomisyonIdAsync(userId.Value);
+            if (!komisyonId.HasValue)
+            {
+                TempData["BaskanBirimMesaj"] = "Bu işlem yalnızca birim komisyon başkanına açıktır.";
+                return RedirectToPage();
+            }
+
+            var kom = await _context.Komisyonlar.AsNoTracking().FirstOrDefaultAsync(k => k.Id == komisyonId.Value);
+            if (kom == null) return RedirectToPage();
+
+            var yeniUye = await _context.Kullanicilar.AsNoTracking().FirstOrDefaultAsync(u => u.Id == kullaniciId);
+            if (yeniUye == null)
+            {
+                TempData["BaskanBirimMesaj"] = "Kullanıcı bulunamadı.";
+                return RedirectToPage();
+            }
+            if (kom.FakulteId.HasValue && yeniUye.FakultesiId != kom.FakulteId)
+            {
+                TempData["BaskanBirimMesaj"] = "Seçilen öğretim üyesi bu birim komisyonunun fakültesine ait değil.";
+                return RedirectToPage();
+            }
+            if (kom.BolumId.HasValue && yeniUye.BolumId != kom.BolumId)
+            {
+                TempData["BaskanBirimMesaj"] = "Seçilen öğretim üyesi bu birim komisyonunun bölümüne ait değil.";
+                return RedirectToPage();
+            }
+            if (kullaniciId == userId.Value)
+            {
+                TempData["BaskanBirimMesaj"] = "Kendinizi bu panelden üye olarak ekleyemezsiniz.";
+                return RedirectToPage();
+            }
+
+            var mevcutKayit = await _context.KomisyonUyeleri
+                .FirstOrDefaultAsync(ku => ku.KomisyonId == komisyonId.Value && ku.KullaniciId == kullaniciId);
+
+            if (mevcutKayit != null)
+            {
+                if (mevcutKayit.AktifMi)
+                {
+                    TempData["BaskanBirimMesaj"] = "Bu kullanıcı zaten bu komisyonda aktif üye.";
+                    return RedirectToPage();
+                }
+                mevcutKayit.AktifMi = true;
+                mevcutKayit.UyelikTuruId = KomisyonUyelikUyeId;
+            }
+            else
+            {
+                _context.KomisyonUyeleri.Add(new KomisyonUye
+                {
+                    KomisyonId = komisyonId.Value,
+                    KullaniciId = kullaniciId,
+                    UyelikTuruId = KomisyonUyelikUyeId,
+                    AktifMi = true
+                });
+            }
+
+            var rolMevcutMu = await _context.Kullanici_Roller.AnyAsync(x => x.KullaniciId == kullaniciId && x.RolId == 3);
+            if (!rolMevcutMu)
+                _context.Kullanici_Roller.Add(new Kullanici_Roller { KullaniciId = kullaniciId, RolId = 3 });
+
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "BIRIM_KOMISYON_UYE_EKLE", $"Birim Başkanı, Kullanıcı ID:{kullaniciId} kişisini komisyona ekledi.", "KomisyonUyeleri", kullaniciId);
+            TempData["BaskanBirimMesaj"] = "Komisyon üyesi eklendi.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostBaskanBirimUyeCikarAsync(int komisyonUyeId)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+            if (CurrentUserIsOversight()) return Forbid();
+
+            var komisyonId = await ResolveBirimBaskanYonetilebilirKomisyonIdAsync(userId.Value);
+            if (!komisyonId.HasValue) return Forbid();
+
+            var row = await _context.KomisyonUyeleri
+                .FirstOrDefaultAsync(ku => ku.Id == komisyonUyeId && ku.KomisyonId == komisyonId.Value);
+            if (row == null)
+            {
+                TempData["BaskanBirimMesaj"] = "Kayıt bulunamadı.";
+                return RedirectToPage();
+            }
+            if (row.UyelikTuruId == KomisyonUyelikBaskanId)
+            {
+                TempData["BaskanBirimMesaj"] = "Komisyon başkanı bu panelden kaldırılamaz.";
+                return RedirectToPage();
+            }
+
+            var removedUserId = row.KullaniciId;
+            row.AktifMi = false;
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "BIRIM_KOMISYON_UYE_CIKAR", $"Birim Başkanı, Üye ID:{komisyonUyeId} kişisini komisyondan çıkardı.", "KomisyonUyeleri", komisyonUyeId);
+
+            var baskaAktifKomisyonuVarMi = await _context.KomisyonUyeleri
+                .AnyAsync(ku => ku.KullaniciId == removedUserId && ku.AktifMi);
+
+            if (!baskaAktifKomisyonuVarMi)
+            {
+                var silinecekRoller = await _context.Kullanici_Roller
+                    .Where(kr => kr.KullaniciId == removedUserId && (kr.RolId == 3 || kr.RolId == 4))
+                    .ToListAsync();
+
+                if (silinecekRoller.Any())
+                {
+                    _context.Kullanici_Roller.RemoveRange(silinecekRoller);
+                    await _context.SaveChangesAsync();
+                }
+            }
+
+            TempData["BaskanBirimMesaj"] = "Üye komisyondan çıkarıldı.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnGetSekreteryaKomisyonKararlariAsync(int fakulteId, string tur)
+        {
+            if (!CurrentUserIsOversight()) return Unauthorized();
+            var atddik = string.Equals(tur, "atddik", StringComparison.OrdinalIgnoreCase);
+
+            var fakulteKomisyonlari = await _context.Komisyonlar.AsNoTracking()
+                .Where(k => k.FakulteId == fakulteId)
+                .ToListAsync();
+            var komIds = KomisyonIdleriFakulteSekreterya(fakulteKomisyonlari, atddik);
+            if (komIds.Count == 0)
+            {
+                return new JsonResult(new
+                {
+                    ok = true,
+                    rows = Array.Empty<object>(),
+                    message = atddik
+                        ? "Bu fakülte için ATDDİK (fakülte düzeyi) komisyon kaydı bulunamadı."
+                        : "Bu fakülte için birim (bölüm) komisyon kaydı bulunamadı."
+                });
+            }
+
+            var basvurular = await _context.Basvurular.AsNoTracking()
+                .Include(b => b.Kullanici)
+                .Include(b => b.Durum)
+                .Include(b => b.AkademikDonem)
+                .Where(b => b.Kullanici != null && b.Kullanici.FakultesiId == fakulteId)
+                .OrderByDescending(b => b.OlusturulmaTarihi)
+                .ThenByDescending(b => b.Id)
+                .ToListAsync();
+
+            var basvuruIds = basvurular.Select(b => b.Id).ToList();
+            var kararlar = await _context.KomisyonDegerlendirmeleri
+                .AsNoTracking()
+                .Include(k => k.KomisyonUye!).ThenInclude(ku => ku.Kullanici).ThenInclude(u => u!.Unvan)
+                .Where(k => basvuruIds.Contains(k.BasvuruId) && k.KomisyonUye != null && komIds.Contains(k.KomisyonUye.KomisyonId))
+                .ToListAsync();
+
+            var byBasvuru = kararlar.GroupBy(k => k.BasvuruId).ToDictionary(g => g.Key, g => g.ToList());
+
+            var rows = new List<object>();
+            foreach (var b in basvurular)
+            {
+                byBasvuru.TryGetValue(b.Id, out var list);
+                list ??= new List<KomisyonDegerlendirme>();
+
+                var uyeList = list
+                    .Where(k => k.KomisyonUye != null && (atddik || k.KomisyonUye.UyelikTuruId == 2))
+                    .OrderBy(k => k.KomisyonUye!.UyelikTuruId)
+                    .ThenBy(k => k.KomisyonUyeId)
+                    .ToList();
+                var uyeParts = uyeList.Select(k =>
+                {
+                    var ad = $"{k.KomisyonUye!.Kullanici?.Ad} {k.KomisyonUye.Kullanici?.Soyad}".Trim();
+                    return $"{ad}: {KararMetni(k.KararId)}";
+                }).ToList();
+                var uyeHtml = uyeParts.Count == 0 ? "" : string.Join("<br/>", uyeParts);
+
+                var baskanTxt = "—";
+                if (!atddik)
+                {
+                    var bk = list
+                        .Where(k => k.KomisyonUye != null && k.KomisyonUye.UyelikTuruId == 1)
+                        .OrderByDescending(k => k.DegerlendirmeTarihi)
+                        .FirstOrDefault();
+                    if (bk != null)
+                    {
+                        var ad = $"{bk.KomisyonUye!.Kullanici?.Ad} {bk.KomisyonUye.Kullanici?.Soyad}".Trim();
+                        baskanTxt = $"{ad}: {KararMetni(bk.KararId)}";
+                    }
+                }
+
+                var basvuruNo = !string.IsNullOrEmpty(b.BasvuruKod) ? "#" + b.BasvuruKod : "#" + b.Id.ToString("D6");
+                rows.Add(new
+                {
+                    basvuruNo,
+                    basvuruSahibi = b.Kullanici != null ? $"{b.Kullanici.Ad} {b.Kullanici.Soyad}" : "-",
+                    donem = b.AkademikDonem?.DonemAdi ?? "-",
+                    uyeKararlari = uyeHtml,
+                    baskanKarari = baskanTxt,
+                    sonDurum = b.Durum?.DurumAciklamasi ?? "-",
+                    beyanPuan = FormatScoreInvariant(b.BeyanEdilenPuan),
+                    onaylananPuan = b.OnaylananPuan.HasValue ? FormatScoreInvariant(b.OnaylananPuan) : "—"
+                });
+            }
+
+            return new JsonResult(new { ok = true, rows });
+        }
+
+        public async Task<IActionResult> OnGetSekreteryaKullaniciBasvuruGecmisiAsync(int kullaniciId)
+        {
+            if (!CurrentUserIsOversight()) return Unauthorized();
+            var kullanici = await _context.Kullanicilar.AsNoTracking()
+                .Include(u => u.Unvan)
+                .FirstOrDefaultAsync(u => u.Id == kullaniciId);
+            if (kullanici == null) return NotFound();
+
+            var basvurular = await _context.Basvurular.AsNoTracking()
+                .Include(b => b.Durum)
+                .Include(b => b.AkademikDonem)
+                .Where(b => b.KullaniciId == kullaniciId)
+                .OrderByDescending(b => b.OlusturulmaTarihi)
+                .ThenByDescending(b => b.Id)
+                .ToListAsync();
+
+            var ids = basvurular.Select(b => b.Id).ToList();
+            var tumNotlar = await _context.BasvuruDegerlendirmeNotlari.AsNoTracking()
+                .Where(n => ids.Contains(n.BasvuruId))
+                .OrderByDescending(n => n.IslemTarihi)
+                .ToListAsync();
+
+            var oylar = await _context.KomisyonDegerlendirmeleri.AsNoTracking()
+                .Include(k => k.KomisyonUye).ThenInclude(ku => ku!.Komisyon)
+                .Include(k => k.KomisyonUye).ThenInclude(ku => ku!.Kullanici)
+                .Where(k => ids.Contains(k.BasvuruId))
+                .ToListAsync();
+
+            var tumKomisyonlar = await _context.Komisyonlar.AsNoTracking().ToListAsync();
+            var komisyonBounds = BuildFakulteBolumsuzBirimTurMinMax(tumKomisyonlar);
+
+            var basvuruDtos = basvurular.Select(b =>
+            {
+                var oyB = oylar.Where(x => x.BasvuruId == b.Id).ToList();
+                string BirimOzet()
+                {
+                    var parts = oyB
+                        .Where(x => KomisyonBirimSayilir(x.KomisyonUye?.Komisyon, komisyonBounds))
+                        .Select(x =>
+                        {
+                            var ad = $"{x.KomisyonUye!.Kullanici?.Ad} {x.KomisyonUye.Kullanici?.Soyad}".Trim();
+                            return $"{ad}: {KararMetni(x.KararId)}";
+                        });
+                    return string.Join(" | ", parts);
+                }
+
+                string AtddikOzet()
+                {
+                    var parts = oyB
+                        .Where(x => KomisyonAtddikSayilir(x.KomisyonUye?.Komisyon, komisyonBounds))
+                        .Select(x =>
+                        {
+                            var ad = $"{x.KomisyonUye!.Kullanici?.Ad} {x.KomisyonUye.Kullanici?.Soyad}".Trim();
+                            return $"{ad}: {KararMetni(x.KararId)}";
+                        });
+                    return string.Join(" | ", parts);
+                }
+
+                var notlar = tumNotlar
+                    .Where(n => n.BasvuruId == b.Id && !IsGizlenenSistemNotu(n.Aciklama))
+                    .Take(20)
+                    .Select(n => new
+                    {
+                        mesaj = n.Aciklama,
+                        tarih = n.IslemTarihi.ToString("dd.MM.yyyy HH:mm")
+                    })
+                    .ToList();
+                return new
+                {
+                    basvuruNo = !string.IsNullOrEmpty(b.BasvuruKod) ? "#" + b.BasvuruKod : "#" + b.Id.ToString("D6"),
+                    donem = b.AkademikDonem?.DonemAdi ?? "-",
+                    tarih = b.OlusturulmaTarihi?.ToString("dd.MM.yyyy HH:mm") ?? "-",
+                    durum = b.Durum?.DurumAciklamasi ?? "-",
+                    beyanPuan = FormatScoreInvariant(b.BeyanEdilenPuan),
+                    onaylananPuan = b.OnaylananPuan.HasValue ? FormatScoreInvariant(b.OnaylananPuan) : "—",
+                    sonKararAciklama = b.SonKararAciklama ?? "",
+                    birimOylari = BirimOzet(),
+                    atddikOylari = AtddikOzet(),
+                    notlar
+                };
+            }).ToList();
+
+            return new JsonResult(new
+            {
+                ok = true,
+                adSoyad = $"{kullanici.Ad} {kullanici.Soyad}".Trim(),
+                unvan = kullanici.Unvan?.UnvanAdi ?? "-",
+                basvurular = basvuruDtos
+            });
+        }
+
+        private static string KararMetni(int kararId) => kararId switch
+        {
+            3 => "Onay",
+            4 => "Red",
+            5 => "Revize",
+            _ => "Belirsiz"
+        };
+        private static bool IsGizlenenSistemNotu(string? aciklama)
+        {
+            if (string.IsNullOrEmpty(aciklama)) return false;
+            var t = aciklama;
+            return t.Contains("Belgeler üzerindeki revize notlarını inceleyiniz", StringComparison.OrdinalIgnoreCase)
+                   || t.Contains("ıslak imzalı belgelerin yüklenmesiyle nihai olarak tamamlanmıştır", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public async Task<IActionResult> OnGetApplicationDetailsAsync(int id)
+        {
+            try
+            {
+                var userId = HttpContext.Session.GetInt32("UserId");
+                var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+                var userRole = HttpContext.Session.GetString("SelectedRolAdi") ?? "";
+
+                bool isCommission = userRole.Contains("Komisyon", StringComparison.OrdinalIgnoreCase) ||
+                                    userRole.Contains("Birim", StringComparison.OrdinalIgnoreCase) ||
+                                    userRole.Contains("Admin", StringComparison.OrdinalIgnoreCase) ||
+                                    userRole.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase);
+                await LoadSurecTakvimiAsync();
+
+                var basvuru = await _context.Basvurular
+                    .Include(b => b.Kullanici).ThenInclude(k => k != null ? k.Unvan : null)
+                    .Include(b => b.AkademikDonem)
+                    .Include(b => b.Durum)
+                    .FirstOrDefaultAsync(b => b.Id == id);
+
+                if (basvuru == null) return NotFound();
+
+                bool isStandardUser = !isCommission;
+
+                var itirazNotuRaw = await _context.BasvuruDegerlendirmeNotlari
+                    .Where(n => n.BasvuruId == id && n.DurumId == 7)
+                    .OrderByDescending(n => n.IslemTarihi)
+                    .Select(n => n.Aciklama)
+                    .FirstOrDefaultAsync();
+                // System.Net.WebUtility kullanarak veriyi decode ediyoruz
+                string itirazGerekcesi = System.Net.WebUtility.HtmlDecode(itirazNotuRaw?.Replace("PERSONEL İTİRAZI: ", "") ?? "");
+
+                string? uyeKararMetni = null;
+                KomisyonUye? aktifKomisyonUyeligi = null;
+                if (isCommission && userId.HasValue
+                    && !userRole.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase)
+                    && !userRole.Contains("Admin", StringComparison.OrdinalIgnoreCase))
+                {
+                    aktifKomisyonUyeligi = await ResolveActiveKomisyonUyeligiAsync(userId.Value, selectedRolId == 4);
+                    if (aktifKomisyonUyeligi != null)
+                    {
+                        var uyeKarar = await _context.KomisyonDegerlendirmeleri
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(k => k.BasvuruId == id && k.KomisyonUyeId == aktifKomisyonUyeligi.Id);
+
+                        if (uyeKarar != null)
+                        {
+                            uyeKararMetni = uyeKarar.KararId switch { 3 => "Onay", 4 => "Red", 5 => "Revize", _ => null };
+                        }
+                    }
+                }
+
+                var dosyalar = await _context.BasvuruDosyalari
+                    .Where(d => d.BasvurularId == id)
+                    .Select(d => new { d.Id, d.DosyaYolu, d.DosyaAdi, d.RevizeNotu })
+                    .ToListAsync();
+
+                var tumNotlarRaw = await _context.BasvuruDegerlendirmeNotlari
+                    .Where(n => n.BasvuruId == id)
+                    .OrderByDescending(n => n.IslemTarihi)
+                    .ToListAsync();
+
+                var filteredNotlar = tumNotlarRaw
+                    .Where(n => !IsGizlenenSistemNotu(n.Aciklama))
+                    .Select(n => new { Mesaj = n.Aciklama, Tarih = n.IslemTarihi.ToString("dd.MM.yyyy HH:mm"), DurumId = n.DurumId })
+                    .ToList();
+
+                var istatistik = await _context.KomisyonDegerlendirmeleri
+                    .Include(k => k.KomisyonUye)
+                    .Where(k => k.BasvuruId == id && k.KomisyonUye != null && k.KomisyonUye.AktifMi == true)
+                    .Where(k => aktifKomisyonUyeligi != null && k.KomisyonUye.KomisyonId == aktifKomisyonUyeligi.KomisyonId)
+                    .GroupBy(k => k.KararId)
+                    .Select(g => new { KararId = g.Key, Adet = g.Count() })
+                    .ToListAsync();
+                bool isStaff = !isStandardUser;
+                bool preliminaryOpen = AktifTakvim != null &&
+                                       DateTime.Now >= AktifTakvim.OnSonucIlanBaslangic &&
+                                       DateTime.Now <= AktifTakvim.OnSonucIlanBitis;
+                bool finalOpen = AktifTakvim != null &&
+                                 DateTime.Now >= AktifTakvim.KesinSonucIlanTarihi;
+
+                bool isAtddikFinal = basvuru.SonKararAciklama != null && basvuru.SonKararAciklama.Contains("(ATDDİK)");
+                bool isAppealFinal = (basvuru.SonKararAciklama != null && basvuru.SonKararAciklama.Contains("İTİRAZ")) || basvuru.DurumId == 7;
+
+                string gosterilecekDurum = basvuru.Durum?.DurumAciklamasi ?? "Bilinmiyor";
+                bool detaylariGoster = isStaff; 
+
+                decimal gosterilecekPuanValue = (basvuru.OnaylananPuan.HasValue && basvuru.OnaylananPuan.Value > 0)
+                                               ? basvuru.OnaylananPuan.Value
+                                               : (basvuru.BeyanEdilenPuan ?? 0);
+                bool hasAnyRevision = await _context.BasvuruDegerlendirmeNotlari.AnyAsync(n => n.BasvuruId == id && n.DurumId == 5);
+                bool hasAtddikRevision = await _context.BasvuruDegerlendirmeNotlari.AnyAsync(n => n.BasvuruId == id && n.DurumId == 5 && n.Aciklama.Contains("(ATDDİK)"));
+
+                if (!isStaff)
+                {
+                    if (basvuru.DurumId == 5)
+                    {
+                        gosterilecekDurum = "Revize İstendi";
+                        detaylariGoster = true;
+                    }
+                    
+                    else if (basvuru.DurumId == 1 || basvuru.DurumId == 2 || (basvuru.DurumId == 3 && !isAtddikFinal))
+                    {
+                        gosterilecekDurum = "Birim Komisyonu Değerlendirme Sürecinde";
+                        detaylariGoster = false;
+                    }
+                    
+                    else if (basvuru.DurumId == 6 && !isAtddikFinal)
+                    {
+                        gosterilecekDurum = "ATDDİK'e sevk edildi";
+                        detaylariGoster = false;
+                    }
+                    else if (basvuru.DurumId == 3 || basvuru.DurumId == 4)
+                    {
+                        if (finalOpen) { gosterilecekDurum = (basvuru.DurumId == 3) ? "Onaylandı (Kesin)" : "Reddedildi (Kesin)"; detaylariGoster = true; }
+                        else if (isAtddikFinal && preliminaryOpen) { gosterilecekDurum = (basvuru.DurumId == 3) ? "Onaylandı" : "Reddedildi"; detaylariGoster = true; }
+                        else if (isAppealFinal) { gosterilecekDurum = "ATDDİK İtiraz İnceleme Sürecinde"; detaylariGoster = false; }
+                        else { gosterilecekDurum = "ATDDİK'e sevk edildi"; detaylariGoster = false; }
+                    }
+                    else if (basvuru.DurumId == 7) { gosterilecekDurum = "İtiraz İnceleme Sürecinde"; detaylariGoster = true; }
+                }
+
+                return new JsonResult(new
+                {
+                    Id = basvuru.Id,
+                    AdSoyad = (basvuru.Kullanici != null ? (basvuru.Kullanici.Ad + " " + basvuru.Kullanici.Soyad) : "Bilinmiyor"),
+                    Unvan = basvuru.Kullanici?.Unvan?.UnvanAdi ?? "-",
+                    Donem = basvuru.AkademikDonem?.DonemAdi ?? "-",
+                    BeyanPuan = FormatScoreInvariant(basvuru.BeyanEdilenPuan),
+                    OnaylananPuan = FormatScoreInvariant(gosterilecekPuanValue),
+                    IsPointRevised = (basvuru.OnaylananPuan.HasValue && basvuru.OnaylananPuan > 0 && Math.Abs(basvuru.OnaylananPuan.Value - (basvuru.BeyanEdilenPuan ?? 0)) > 0.0001m),
+                    Tarih = basvuru.OlusturulmaTarihi?.ToString("dd.MM.yyyy HH:mm") ?? "-",
+                    Durum = gosterilecekDurum,
+                    DurumId = basvuru.DurumId,
+                    ItirazGerekcesi = itirazGerekcesi,
+                    Dosyalar = dosyalar,
+                    Gecmis = filteredNotlar,
+                    UyeKarari = uyeKararMetni,
+                    Aciklama = detaylariGoster ? (!string.IsNullOrEmpty(basvuru.SonKararAciklama) ? basvuru.SonKararAciklama : (tumNotlarRaw.FirstOrDefault(n => n.DurumId == 5)?.Aciklama ?? "")) : "Sonuçlar ilan tarihinde açıklanacaktır.",
+                    OylamaOzeti = new
+                    {
+                        Onay = istatistik.FirstOrDefault(x => x.KararId == 3)?.Adet ?? 0,
+                        Red = istatistik.FirstOrDefault(x => x.KararId == 4)?.Adet ?? 0,
+                        Revize = istatistik.FirstOrDefault(x => x.KararId == 5)?.Adet ?? 0
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                // Session'dan ismi alalım
+                string fullName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Kullanıcı";
+                int? currentId = HttpContext.Session.GetInt32("UserId");
+
+                _context.SystemLogs.Add(new SystemLog
+                {
+                    Timestamp = DateTime.Now,
+                    // MESAJIN BAŞINA İSMİ EKLEDİK:
+                    Message = $"[{fullName}] - Hata: {ex.Message}",
+                    StackTrace = ex.StackTrace,
+                    UserId = currentId?.ToString(),
+                    IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    Level = "Error"
+                });
+                await _context.SaveChangesAsync();
+                return BadRequest("Detaylar yüklenirken bir hata oluştu.");
+            }
+        }
+        private async Task LoadRealDashboardDataAsync(int userId)
+        {
+            await LoadSurecTakvimiAsync();
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            var selectedRolAdi = HttpContext.Session.GetString("SelectedRolAdi") ?? "";
+
+            IsAtddikRole = (selectedRolId == 4);
+            IsSekreteryaRole = (selectedRolId == 6 || selectedRolAdi.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase));
+            IsAdminRole = (selectedRolId == 5 || selectedRolAdi.Contains("Admin", StringComparison.OrdinalIgnoreCase));
+            IsOversightRole = IsSekreteryaRole || IsAdminRole;
+            IsKomisyonRole = selectedRolAdi.Contains("Komisyon") || selectedRolAdi.Contains("Birim") || selectedRolAdi.Contains("Yönetici") || IsOversightRole;
+
+            var currentUser = await _context.Kullanicilar.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+            int? userFacultyId = currentUser?.FakultesiId;
+
+            IQueryable<Basvuru> query = _context.Basvurular
+                 .Include(b => b.Kullanici)
+                 .Include(b => b.Durum)
+                 .Include(b => b.AkademikDonem);
+
+            if (IsOversightRole)
+            {
+                var dFilter = HttpContext.Session.GetInt32("SekreteryaDonemFilter");
+                if (dFilter.HasValue && dFilter.Value > 0)
+                    query = query.Where(b => b.DonemId == dFilter.Value);
+            }
+
+            bool isKomisyonBaskani = false;
+            int? currentKomisyonUyeId = null;
+
+            if (IsAtddikRole && !IsOversightRole)
+            {
+                var atddikUye = await ResolveActiveKomisyonUyeligiAsync(userId, atddikRoluMu: true);
+                if (atddikUye != null) { currentKomisyonUyeId = atddikUye.Id; CurrentKomisyonId = atddikUye.KomisyonId; }
+
+           
+                var allowedStatuses = new List<int>();
+
+                
+                if (IsAtddikIncelemeAcik) { allowedStatuses.Add(6); }
+                if (IsItirazDegerlendirmeAcik) { allowedStatuses.Add(7); }
+
+                
+                query = query.Where(b =>
+                    allowedStatuses.Contains(b.DurumId) ||
+                    ((b.DurumId == 3 || b.DurumId == 4 || b.DurumId == 5) &&
+                     _context.KomisyonDegerlendirmeleri.Any(kd => kd.BasvuruId == b.Id && kd.KomisyonUyeId == currentKomisyonUyeId))
+                );
+            }
+            else if (IsKomisyonRole && !IsAtddikRole && !IsOversightRole)
+            {
+                var birimUye = await ResolveActiveKomisyonUyeligiAsync(userId, atddikRoluMu: false);
+                if (birimUye != null) { currentKomisyonUyeId = birimUye.Id; CurrentKomisyonId = birimUye.KomisyonId; isKomisyonBaskani = (birimUye.UyelikTuruId == 1); }
+                query = query.Where(b => b.Kullanici != null && b.Kullanici.FakultesiId == userFacultyId);
+
+                var birimAllowedStatuses = new List<int>();
+                if (IsBirimIncelemeAcik || IsBirimEvrakTeslimAcik)
+                {
+                    birimAllowedStatuses.AddRange(new[] { 1, 2, 3, 4, 5 });
+                }
+
+                query = query.Where(b => birimAllowedStatuses.Contains(b.DurumId));
+            }
+            else if (!IsOversightRole)
+            {
+                query = query.Where(b => b.KullaniciId == userId);
+            }
+
+            var dbBasvurular = await query
+                .OrderByDescending(b => b.OlusturulmaTarihi ?? DateTime.MinValue)
+                .ThenByDescending(b => b.Id)
+                .ToListAsync();
+
+            var kendiKararSet = new HashSet<int>();
+            if ((IsKomisyonRole || IsAtddikRole) && currentKomisyonUyeId.HasValue && !IsOversightRole)
+                kendiKararSet = new HashSet<int>(await _context.KomisyonDegerlendirmeleri.Where(k => k.KomisyonUyeId == currentKomisyonUyeId.Value).Select(k => k.BasvuruId).ToListAsync());
+
+            var atddikRevizeIds = await _context.BasvuruDegerlendirmeNotlari.AsNoTracking().Where(n => n.DurumId == 5 && n.Aciklama.Contains("(ATDDİK)")).Select(n => n.BasvuruId).Distinct().ToListAsync();
+            var revizeGecmisiOlanlar = await _context.BasvuruDegerlendirmeNotlari.AsNoTracking().Where(n => n.DurumId == 5).Select(n => n.BasvuruId).Distinct().ToListAsync();
+
+            BasvuruListesi = dbBasvurular.Select(b =>
+            {
+                var gorunenDurumId = b.DurumId;
+                string gorunenDurumAdi;
+
+                bool isStandardUser = !IsKomisyonRole && !IsAtddikRole && !IsOversightRole;
+                bool preliminaryOpen = AktifTakvim != null && DateTime.Now >= AktifTakvim.OnSonucIlanBaslangic && DateTime.Now <= AktifTakvim.OnSonucIlanBitis;
+                bool finalOpen = AktifTakvim != null && DateTime.Now >= AktifTakvim.KesinSonucIlanTarihi;
+                bool isAtddikNihai = b.SonKararAciklama != null && b.SonKararAciklama.Contains("(ATDDİK)");
+                bool isAppealOutcome = b.SonKararAciklama != null && b.SonKararAciklama.Contains("İTİRAZ");
+
+                bool hasVoted = kendiKararSet.Contains(b.Id);
+
+                bool isBirimResubmit = b.DurumId == 1 && revizeGecmisiOlanlar.Contains(b.Id) && !atddikRevizeIds.Contains(b.Id);
+                bool isAtddikResubmit = (b.DurumId == 6 || b.DurumId == 7) && atddikRevizeIds.Contains(b.Id);
+                bool resubmitMevcut = isBirimResubmit || isAtddikResubmit;
+
+                if (IsAtddikRole && !IsOversightRole)
+                {
+                    if (b.DurumId == 3 || b.DurumId == 4 || b.DurumId == 5) { gorunenDurumId = b.DurumId; gorunenDurumAdi = b.Durum?.DurumAciklamasi ?? "-"; }
+                    else if (b.DurumId == 7) { gorunenDurumId = 7; gorunenDurumAdi = "İtiraz Edildi"; }
+                    else if (hasVoted) { gorunenDurumId = 2; gorunenDurumAdi = "İncelemede"; }
+                    else if (b.DurumId == 1 || b.DurumId == 2 || b.DurumId == 6) { gorunenDurumId = 1; gorunenDurumAdi = "Yeni Başvuru"; }
+                    else { gorunenDurumAdi = b.Durum?.DurumAciklamasi ?? "-"; }
+                }
+                else if (IsKomisyonRole && !IsAtddikRole && !IsOversightRole)
+                {
+                    if (isAtddikNihai && (b.DurumId == 3 || b.DurumId == 4))
+                    {
+                        gorunenDurumAdi = b.Durum?.DurumAciklamasi ?? "-";
+                    }
+                    else if (b.DurumId == 6 || b.DurumId == 7 || (b.DurumId == 5 && isAtddikNihai))
+                    {
+                        gorunenDurumAdi = "ATDDİK'e sevk edildi";
+                        gorunenDurumId = 6; 
+                    }
+                    else if (b.DurumId == 3)
+                    {
+                        gorunenDurumAdi = "Birim komisyon süreci tamamlandı";
+                    }
+                    else if (b.DurumId == 5)
+                    {
+                        gorunenDurumAdi = "Revize İstendi";
+                    }
+                    else if (hasVoted)
+                    {
+                        gorunenDurumId = 2;
+                        gorunenDurumAdi = "İncelemede";
+                    }
+                    else
+                    {
+                        gorunenDurumId = 1;
+                        gorunenDurumAdi = "Yeni Başvuru";
+                    }
+                }
+                else if (isStandardUser)
+                {                  
+                    if (b.DurumId == 5) gorunenDurumAdi = "Revize İstendi";
+               
+                    else if (b.DurumId == 1 || b.DurumId == 2 || (b.DurumId == 3 && !isAtddikNihai))
+                    {
+                        gorunenDurumAdi = "Birim Komisyonu Değerlendirme Sürecinde";
+                        gorunenDurumId = 2; 
+                    }
+
+                    else if (b.DurumId == 6 && !isAtddikNihai)
+                    {
+                        gorunenDurumAdi = "ATDDİK'e sevk edildi";
+                    }
+
+                    else if (b.DurumId == 3 || b.DurumId == 4)
+                    {
+                        if (finalOpen) gorunenDurumAdi = (b.DurumId == 3) ? "Onaylandı (Kesin)" : "Reddedildi (Kesin)";
+                        else if (isAtddikNihai && preliminaryOpen) gorunenDurumAdi = (b.DurumId == 3) ? "Onaylandı" : "Reddedildi";
+                        else if (isAppealOutcome) { gorunenDurumAdi = "ATDDİK İtiraz İncelemede"; gorunenDurumId = 7; }
+                        else { gorunenDurumAdi = "ATDDİK'e sevk edildi"; gorunenDurumId = 6; }
+                    }
+                    else if (b.DurumId == 7) { gorunenDurumAdi = "İtiraz İnceleme Sürecinde"; gorunenDurumId = 7; }
+                    else { gorunenDurumAdi = b.Durum?.DurumAciklamasi ?? "Süreçte"; }
+                }
+                else { gorunenDurumAdi = b.Durum?.DurumAciklamasi ?? "-"; }
+
+                return new BasvuruOzetDto
+                {
+                    Id = b.Id,
+                    BasvuruNo = !string.IsNullOrEmpty(b.BasvuruKod) ? "#" + b.BasvuruKod : "#" + b.Id.ToString("D6"),
+                    BasvuruSahibi = b.Kullanici != null ? b.Kullanici.Ad + " " + b.Kullanici.Soyad : "Bilinmiyor",
+                    Donem = b.AkademikDonem?.DonemAdi ?? "-",
+                    Tarih = b.OlusturulmaTarihi?.ToString("dd.MM.yyyy HH:mm") ?? "-",
+                    Durum = gorunenDurumAdi,
+                    DurumId = gorunenDurumId,
+                    BeyanPuan = (b.OnaylananPuan.HasValue && b.OnaylananPuan.Value > 0 ? b.OnaylananPuan.Value : (b.BeyanEdilenPuan ?? 0)).ToString("F2", System.Globalization.CultureInfo.InvariantCulture),
+                    SonKararAciklama = b.SonKararAciklama,
+                    IsRevisedReturn = resubmitMevcut
+                };
+            }).ToList();
+
+            bool IsAtddikNihai(BasvuruOzetDto b) => b.SonKararAciklama != null && b.SonKararAciklama.Contains("(ATDDİK)");
+
+            if (IsOversightRole) 
+            {
+                DashboardData = new DashboardStatsDto
+                {
+                    ToplamBasvuru = BasvuruListesi.Count,
+                    YeniBasvuruSayisi = BasvuruListesi.Count(x => x.DurumId == 1),
+                    OnaylananBasvuru = BasvuruListesi.Count(x => x.DurumId == 3 && IsAtddikNihai(x)),
+                    ReddedilenBasvuru = BasvuruListesi.Count(x => x.DurumId == 4 && IsAtddikNihai(x)),
+                    RevizeBasvuru = BasvuruListesi.Count(x => x.DurumId == 5),
+                    BekleyenBasvuru = BasvuruListesi.Count(x => x.DurumId == 2 || x.DurumId == 6),
+                    ItirazSayisi = BasvuruListesi.Count(x => x.DurumId == 7),
+                    HesaplananPuan = "-"
+                };
+            }
+            else if (IsAtddikRole) 
+            {
+                DashboardData = new DashboardStatsDto
+                {
+                    ToplamBasvuru = BasvuruListesi.Count,
+                    YeniBasvuruSayisi = 0,
+                    OnaylananBasvuru = BasvuruListesi.Count(x => x.DurumId == 3),
+                    ReddedilenBasvuru = BasvuruListesi.Count(x => x.DurumId == 4),
+                    RevizeBasvuru = BasvuruListesi.Count(x => x.DurumId == 5),
+                    BekleyenBasvuru = BasvuruListesi.Count(x => x.DurumId == 1 || x.DurumId == 2),
+
+                    ItirazSayisi = BasvuruListesi.Count(x => x.DurumId == 7),
+                    HesaplananPuan = "-"
+                };
+            }
+            else if (IsKomisyonRole) 
+            {
+                DashboardData = new DashboardStatsDto
+                {
+                    ToplamBasvuru = BasvuruListesi.Count,
+                    YeniBasvuruSayisi = BasvuruListesi.Count(x => x.DurumId == 1),
+                    OnaylananBasvuru = BasvuruListesi.Count(x => (x.DurumId == 3 || x.DurumId == 4) && IsAtddikNihai(x)),
+                    ReddedilenBasvuru = 0,
+                    RevizeBasvuru = BasvuruListesi.Count(x => x.DurumId == 5),
+                    BekleyenBasvuru = BasvuruListesi.Count(x => x.DurumId == 2),
+                    ItirazSayisi = BasvuruListesi.Count(x => x.DurumId == 7),
+                    HesaplananPuan = "-"
+                };
+            }
+            else 
+            {
+                DashboardData = new DashboardStatsDto
+                {
+                    ToplamBasvuru = BasvuruListesi.Count,
+                    YeniBasvuruSayisi = 0,
+                    OnaylananBasvuru = BasvuruListesi.Count(x => x.DurumId == 3),
+                    ReddedilenBasvuru = BasvuruListesi.Count(x => x.DurumId == 4),
+                    RevizeBasvuru = BasvuruListesi.Count(x => x.DurumId == 5),
+                    BekleyenBasvuru = BasvuruListesi.Count(x =>
+             x.DurumId == 1 ||
+             x.DurumId == 2 ||
+             x.DurumId == 6 ||
+             x.DurumId == 7),
+                    ItirazSayisi = 0,
+                    HesaplananPuan = "-"
+                };
+            }
+
+            this.IsKomisyonBaskani = isKomisyonBaskani;
+        }
+
+        private async Task KaydetTekDosyaAsync(IFormFile dosya, Basvuru basvuru, string dosyaTuru)
+        {
+            var uploadsFolder = Path.Combine(_environment.WebRootPath, "uploads");
+            if (!Directory.Exists(uploadsFolder))
+            {
+                Directory.CreateDirectory(uploadsFolder);
+            }
+
+            var dosyaAdi = Path.GetFileName(dosya.FileName);
+            var benzersizDosyaAdi = $"{Guid.NewGuid()}_{dosyaAdi}";
+            var dosyaYolu = Path.Combine(uploadsFolder, benzersizDosyaAdi);
+
+            using (var stream = new FileStream(dosyaYolu, FileMode.Create))
+            {
+                await dosya.CopyToAsync(stream);
+            }
+
+            var yeniDosyaKaydi = new BasvuruDosya
+            {
+                BasvurularId = basvuru.Id,
+                DosyaYolu = "/uploads/" + benzersizDosyaAdi,
+                DosyaAdi = dosyaAdi,
+                DosyaTuru = dosyaTuru,
+                YuklemeTarihi = DateTime.Now
+            };
+
+            await _context.BasvuruDosyalari.AddAsync(yeniDosyaKaydi);
+        }
+
+        public async Task<IActionResult> OnPostCreateApplicationAsync(
+    List<IFormFile> yuklenenDosyalar,
+    IFormFile? aydinlatmaMetni, 
+    IFormFile? beyanFormu,       
+    string beyanPuan,
+    bool beyanOnay)
+        {
+            if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            await LoadSurecTakvimiAsync();
+            if (!IsBasvuruAcik)
+            {
+                HataMesaji = "⚠ Başvuru süresi dolmuştur.";
+                await OnGetAsync();
+                return Page();
+            }
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            if (!TryParseDecimalFlexible(beyanPuan, out var beyanPuanParsed))
+            {
+                HataMesaji = "⚠ Beyan puanı geçerli bir sayı olmalıdır (örn: 40,50 veya 40.50).";
+                await OnGetAsync();
+                return Page();
+            }
+
+            if (yuklenenDosyalar == null || yuklenenDosyalar.Count == 0)
+            {
+                HataMesaji = "⚠ Lütfen en az bir kanıt dosyası seçiniz.";
+                await OnGetAsync();
+                return Page();
+            }
+
+            // 1. KANIT DOSYALARI KONTROLÜ (Toplu yüklenenler)
+            foreach (var dosya in yuklenenDosyalar)
+            {
+                // Güvenlik metoduyla kontrol et (Boyut, Çift Uzantı, Zararlı İçerik)
+                if (!IsValidFile(dosya))
+                {
+                    HataMesaji = "⚠ Kanıt dosyalarından biri geçersiz: Tehlikeli uzantı (.exe vb.), çok büyük boyut (>10MB) veya hatalı format tespit edildi!";
+                    await OnGetAsync();
+                    return Page();
+                }
+
+                // Uzantı bazlı ek kısıtlama (Senin istediğin özel liste)
+                var uzanti = Path.GetExtension(dosya.FileName).ToLowerInvariant();
+                var izinVerilenler = new[] { ".pdf", ".jpg", ".jpeg", ".png" };
+                if (!izinVerilenler.Contains(uzanti))
+                {
+                    HataMesaji = "⚠ Kanıtlar için sadece PDF, JPG veya PNG formatında dosya yükleyebilirsiniz!";
+                    await OnGetAsync();
+                    return Page();
+                }
+            }
+
+            // 2. AYDINLATMA METNİ KONTROLÜ (Tekli PDF)
+            if (aydinlatmaMetni == null || !IsValidFile(aydinlatmaMetni) || Path.GetExtension(aydinlatmaMetni.FileName).ToLowerInvariant() != ".pdf")
+            {
+                HataMesaji = "⚠ Aydınlatma Metni geçersiz! Lütfen sadece 10MB'dan küçük ve PDF formatında bir dosya yükleyiniz.";
+                await OnGetAsync();
+                return Page();
+            }
+
+            // 3. BEYAN FORMU KONTROLÜ (Tekli PDF)
+            if (beyanFormu == null || !IsValidFile(beyanFormu) || Path.GetExtension(beyanFormu.FileName).ToLowerInvariant() != ".pdf")
+            {
+                HataMesaji = "⚠ Başvuru Beyan Formu geçersiz! Lütfen sadece 10MB'dan küçük ve PDF formatında bir dosya yükleyiniz.";
+                await OnGetAsync();
+                return Page();
+            }
+
+            // 4. BEYAN ONAY KONTROLÜ
+            var checkboxGelen = Request.Form["beyanOnay"].ToString();
+            bool gercektenOnayli = (checkboxGelen == "true" || checkboxGelen == "on" || beyanOnay);
+
+            if (!gercektenOnayli)
+            {
+                HataMesaji = "⚠ Lütfen beyan doğruluğunu onaylayan kutucuğu işaretleyiniz.";
+                await OnGetAsync();
+                return Page();
+            }
+            try
+            {
+                var guncelAktifDonem = await _context.AkademikDonemler.FirstOrDefaultAsync(d => d.AktifMi);
+                var yeniDurum = await _context.BasvuruDurumTanimlari.OrderBy(d => d.Id).FirstOrDefaultAsync();
+
+                var random = new Random();
+                string randomKod = random.NextInt64(1000000000, 9999999999).ToString();
+
+                var yeniBasvuru = new Basvuru
+                {
+                    KullaniciId = userId.Value,
+                    DonemId = guncelAktifDonem?.Id ?? 1,
+                    DurumId = yeniDurum?.Id ?? 1,
+                    BeyanEdilenPuan = beyanPuanParsed,
+                    BeyanOnay = gercektenOnayli,
+                    OnaylananPuan = 0,
+                    BasvuruKod = randomKod,
+                    OlusturulmaTarihi = DateTime.Now
+                };
+
+                _context.Basvurular.Add(yeniBasvuru);
+              
+                await _context.SaveChangesAsync();
+
+                foreach (var dosya in yuklenenDosyalar)
+                {
+                    await KaydetTekDosyaAsync(dosya, yeniBasvuru, "KANIT");
+                }
+
+                await KaydetTekDosyaAsync(aydinlatmaMetni, yeniBasvuru, "AYDINLATMA");
+
+                await KaydetTekDosyaAsync(beyanFormu, yeniBasvuru, "BEYAN_FORMU");
+
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "BASVURU_OLUSTURMA", $"Kullanıcı {beyanPuanParsed} puan ile yeni başvuru yaptı. Kod: {randomKod}", "Basvurular", yeniBasvuru.Id);
+
+                await _bildirimService.BildirBasvuruOlusturulduAsync(yeniBasvuru);
+                TempData["BasvuruBasarili"] = true;
+                return RedirectToPage();
+            }
+            catch (Exception ex)
+            {
+                // Session'dan ismi alalım
+                string fullName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Kullanıcı";
+                int? currentId = HttpContext.Session.GetInt32("UserId");
+
+                _context.SystemLogs.Add(new SystemLog
+                {
+                    Timestamp = DateTime.Now,
+                    // MESAJIN BAŞINA İSMİ EKLEDİK:
+                    Message = $"[{fullName}] - Hata: {ex.Message}",
+                    StackTrace = ex.StackTrace,
+                    UserId = currentId?.ToString(),
+                    IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    Level = "Error"
+                });
+                await _context.SaveChangesAsync();
+                TempData["HataMesaji"] = "Başvuru kaydedilirken beklenmeyen bir hata oluştu.";
+                return RedirectToPage();
+            }
+        }
+
+        public async Task<IActionResult> OnPostReviseApplicationAsync(int basvuruId, List<IFormFile> yeniDosyalar, string? yeniPuan)
+        {
+            if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            var basvuru = await _context.Basvurular
+                .Include(b => b.Kullanici)
+                .FirstOrDefaultAsync(b => b.Id == basvuruId && b.KullaniciId == userId.Value);
+
+            if (basvuru == null) return NotFound();
+
+            var revizeliDosyalar = await _context.BasvuruDosyalari
+                .Where(d => d.BasvurularId == basvuruId && !string.IsNullOrEmpty(d.RevizeNotu))
+                .ToListAsync();
+
+            if (revizeliDosyalar.Any())
+            {
+                string arsivMetni = "GEÇMİŞ REVİZE NOTLARI ARŞİVLENDİ: " +
+                    string.Join(" | ", revizeliDosyalar.Select(d => $"{d.DosyaAdi}: {d.RevizeNotu}"));
+
+                _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+                {
+                    BasvuruId = basvuruId,
+                    Aciklama = arsivMetni,
+                    IslemTarihi = DateTime.Now,
+                    DurumId = 5
+                });
+                foreach (var dosya in revizeliDosyalar)
+                {
+                    dosya.RevizeNotu = null;
+                }
+            }
+            var sonRevizeNotu = await _context.BasvuruDegerlendirmeNotlari
+                .Where(n => n.BasvuruId == basvuruId && n.DurumId == 5)
+                .OrderByDescending(n => n.IslemTarihi)
+                .FirstOrDefaultAsync();
+
+            bool isAtddikRevision = false;
+
+            if (sonRevizeNotu != null)
+            {
+                if (sonRevizeNotu.Aciklama.Contains("(ATDDİK)"))
+                    isAtddikRevision = true;
+                else if (sonRevizeNotu.Aciklama.Contains("(Birim Komisyonu)"))
+                    isAtddikRevision = false;
+            }
+            else if (!string.IsNullOrEmpty(basvuru.SonKararAciklama) && basvuru.SonKararAciklama.Contains("(ATDDİK)"))
+            {
+                isAtddikRevision = true;
+            }
+
+            if (isAtddikRevision)
+            {
+                basvuru.DurumId = 6;
+                basvuru.SonKararAciklama = "(ATDDİK) Kullanıcı revize işlemini tamamladı.";
+
+                _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+                {
+                    BasvuruId = basvuruId,
+                    Aciklama = "DÜZELTME YAPILDI: Kullanıcı ATDDİK revize talebini karşıladı. Başvuru doğrudan ATDDİK ekranına geri gönderildi.",
+                    IslemTarihi = DateTime.Now,
+                    DurumId = 6
+                });
+            }
+            else
+            {
+                basvuru.DurumId = 1;
+                basvuru.SonKararAciklama = "Kullanıcı revize işlemini tamamladı.";
+
+                _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+                {
+                    BasvuruId = basvuruId,
+                    Aciklama = "DÜZELTME YAPILDI: Kullanıcı Birim Komisyonu revize talebini karşıladı. Başvuru Birim Komisyonuna geri gönderildi.",
+                    IslemTarihi = DateTime.Now,
+                    DurumId = 1
+                });
+            }
+
+            var silinecekOylar = _context.KomisyonDegerlendirmeleri
+                .Where(kd => kd.BasvuruId == basvuruId && (kd.KararId == 4 || kd.KararId == 5));
+            _context.KomisyonDegerlendirmeleri.RemoveRange(silinecekOylar);
+
+            if (!string.IsNullOrWhiteSpace(yeniPuan) && TryParseDecimalFlexible(yeniPuan, out var yeniPuanParsed))
+            {
+                basvuru.BeyanEdilenPuan = yeniPuanParsed;
+                basvuru.OnaylananPuan = 0;
+            }
+            // site.js'den gelen replaceFile_123 gibi dosyaları yakala
+            // --- 1. ADIM: GÜVENLİK ÖN KONTROLÜ (Metodun en başında yapılması gerekir) ---
+            // Form ile gelen TÜM dosyaları (yeni eklenenler ve değiştirilenler) tek tek güvenlikten geçir
+            foreach (var file in Request.Form.Files)
+            {
+                if (!IsValidFile(file))
+                {
+                    TempData["HataMesaji"] = "⚠ Güvenlik uyarısı: Yüklenen dosyalardan biri ( " + file.FileName + " ) geçersiz formatta, çok büyük (>10MB) veya tehlikeli uzantı içeriyor!";
+                    return RedirectToPage();
+                }
+            }
+
+            // --- 2. ADIM: DOSYA DEĞİŞTİRME MANTIĞI (Senin verdiğin kodun güvenli hali) ---
+            foreach (var file in Request.Form.Files)
+            {
+                if (file.Name.StartsWith("replaceFile_"))
+                {
+                    string idStr = file.Name.Replace("replaceFile_", "");
+                    if (int.TryParse(idStr, out int oldFileId))
+                    {
+                        var oldFile = await _context.BasvuruDosyalari.FindAsync(oldFileId);
+                        if (oldFile != null && oldFile.BasvurularId == basvuru.Id)
+                        {
+                            var eskiDosyaTuru = string.IsNullOrEmpty(oldFile.DosyaTuru) ? "KANIT" : oldFile.DosyaTuru;
+                            // Artık dosyanın güvenli olduğundan yukarıdaki 1. adım sayesinde eminiz.
+                            _context.BasvuruDosyalari.Remove(oldFile);
+
+                            // Yeni dosyayı kaydet
+                            await KaydetTekDosyaAsync(file, basvuru, eskiDosyaTuru);
+
+                            // Kaydedilen son dosyayı bul ve ismine işaret koy
+                            var newlyAdded = await _context.BasvuruDosyalari
+                                .Where(d => d.BasvurularId == basvuru.Id)
+                                .OrderByDescending(d => d.Id)
+                                .FirstOrDefaultAsync();
+
+                            if (newlyAdded != null)
+                            {
+                                newlyAdded.DosyaAdi = "[GÜNCELLENDİ] " + newlyAdded.DosyaAdi;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (yeniDosyalar != null && yeniDosyalar.Count > 0)
+            {
+                foreach (var dosya in yeniDosyalar)
+                {
+                    await KaydetTekDosyaAsync(dosya, basvuru, "KANIT");
+                }
+            }
+            basvuru.OlusturulmaTarihi = DateTime.Now;
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "BASVURU_REVIZE", $"Kullanıcı revize talebini karşıladı. Yeni Puan: {yeniPuan}", "Basvurular", basvuruId);
+            await _bildirimService.BildirRevizeTamamlandiAsync(basvuru, isAtddikRevision);
+            TempData["BasariMesaji"] = isAtddikRevision
+                ? "Başvurunuz güncellendi ve doğrudan ATDDİK incelemesine geri gönderildi."
+                : "Başvurunuz güncellendi ve Birim Komisyonuna geri gönderildi.";
+
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostDeleteFileAsync(int dosyaId)
+        {
+            if (CurrentUserIsOversight()) return new JsonResult(new { success = false, message = "Yetkisiz." });
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return new JsonResult(new { success = false });
+
+            var dosya = await _context.Set<BasvuruDosya>().FindAsync(dosyaId);
+            if (dosya == null) return new JsonResult(new { success = false });
+
+            var basvuru = await _context.Basvurular.FindAsync(dosya.BasvurularId);
+            if (basvuru == null || basvuru.KullaniciId != userId.Value)
+            {
+                return new JsonResult(new { success = false, message = "Yetkisiz işlem." });
+            }
+
+            _context.Set<BasvuruDosya>().Remove(dosya);
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "DOSYA_SILME", $"Dosya silindi: {dosya.DosyaAdi}", "BasvuruDosyalari", dosyaId);
+
+            return new JsonResult(new { success = true });
+        }
+
+        private void ApplyAtddikNihaiKararNotu(Basvuru basvuru, int basvuruId, int finalDurumId, string? aciklama)
+        {
+            basvuru.SonKararTarihi = DateTime.Now;
+            string finalAciklama = aciklama ?? "";
+            if (string.IsNullOrWhiteSpace(finalAciklama))
+            {
+                if (finalDurumId == 5) finalAciklama = "ATDDİK tarafından belgeleriniz üzerinde revize talep edilmiştir.";
+                else if (finalDurumId == 3) finalAciklama = "Başvurunuz ATDDİK tarafından nihai olarak onaylanmıştır.";
+                else if (finalDurumId == 4) finalAciklama = "Başvurunuz ATDDİK tarafından reddedilmiştir.";
+            }
+
+            basvuru.SonKararAciklama = "(ATDDİK) " + finalAciklama;
+
+            _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+            {
+                BasvuruId = basvuruId,
+                Aciklama = "(ATDDİK) " + finalAciklama,
+                IslemTarihi = DateTime.Now,
+                DurumId = finalDurumId
+            });
+        }
+
+        public async Task<IActionResult> OnPostUpdateStatusAsync(int basvuruId, int yeniDurumId, string? aciklama)
+        {
+            if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            aciklama = aciklama?.Trim();
+
+            await LoadSurecTakvimiAsync();
+
+            var userId = HttpContext.Session.GetInt32("UserId");
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            var basvuru = await _context.Basvurular
+                .Include(b => b.Kullanici)
+                .FirstOrDefaultAsync(b => b.Id == basvuruId);
+
+            if (basvuru == null) return RedirectToPage();
+
+            // --- 4. ADIM: IDOR (YETKİ KONTROLÜ) GÜVENLİĞİ ---
+            // Eğer kullanıcı ATDDİK değilse (yani Birim Komisyonu üyesiyse)
+            if (selectedRolId != 4 && !IsOversightRole)
+            {
+                // Giriş yapan komisyon üyesinin bilgilerini çek
+                var currentUser = await _context.Kullanicilar.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+
+                // Güvenlik Kontrolü: Başvuru sahibinin fakültesi ile komisyon üyesinin fakültesi aynı mı?
+                if (basvuru.Kullanici.FakultesiId != currentUser?.FakultesiId)
+                {
+                    // Log servisine bu şüpheli hareketi kaydet
+                    await _logService.LogYazAsync(userId, "GÜVENLİK_İHLALİ_DENEMESİ",
+                        $"Kullanıcı ID:{userId}, yetkisi olmayan {basvuruId} nolu başvuruya müdahale etmeye çalıştı!", "Basvurular", basvuruId);
+
+                    TempData["HataMesaji"] = "⚠ Güvenlik İhlali: Sadece kendi biriminize ait başvuruları değerlendirebilirsiniz!";
+                    return RedirectToPage();
+                }
+            }
+            // ------------------------------------------------
+
+
+            if (basvuru.DurumId == 5)
+            {
+                TempData["HataMesaji"] = "Bu başvuru şu an revize aşamasındadır. Aday güncel dosyalarını yükleyene kadar yeni bir karar verilemez.";
+                return RedirectToPage();
+            }
+
+
+            if (selectedRolId == 4)
+            {
+                if (basvuru.DurumId == 7 && !IsItirazDegerlendirmeAcik)
+                {
+                    TempData["HataMesaji"] = "Şu an İtiraz Değerlendirme süreci kapalıdır.";
+                    return RedirectToPage();
+                }
+                if (basvuru.DurumId == 6 && !IsAtddikIncelemeAcik)
+                {
+                    TempData["HataMesaji"] = "Şu an ATDDİK İlk İnceleme süreci kapalıdır.";
+                    return RedirectToPage();
+                }
+                if (!IsAtddikIncelemeAcik && !IsItirazDegerlendirmeAcik)
+                {
+                    TempData["HataMesaji"] = "Şu an ATDDİK değerlendirme süreci içerisinde değilsiniz.";
+                    return RedirectToPage();
+                }
+            }
+            else
+            {
+                if (!IsBirimIncelemeAcik)
+                {
+                    TempData["HataMesaji"] = "Şu an Birim Komisyonu inceleme süreci içerisinde değilsiniz.";
+                    return RedirectToPage();
+                }
+            }
+
+            if (selectedRolId == 4)
+            {
+                if (yeniDurumId == 4 && string.IsNullOrWhiteSpace(aciklama))
+                {
+                    TempData["HataMesaji"] = "ATDDİK red kararı için açıklama yazılması zorunludur.";
+                    return RedirectToPage();
+                }
+
+                var atddikKomisyonUye = await ResolveActiveKomisyonUyeligiAsync(userId.Value, atddikRoluMu: true);
+                if (atddikKomisyonUye == null) return RedirectToPage();
+
+                var mevcutAtddikOy = await _context.KomisyonDegerlendirmeleri
+                    .FirstOrDefaultAsync(k => k.BasvuruId == basvuruId && k.KomisyonUyeId == atddikKomisyonUye.Id);
+                if (mevcutAtddikOy != null) return RedirectToPage();
+
+                _context.KomisyonDegerlendirmeleri.Add(new KomisyonDegerlendirme
+                {
+                    BasvuruId = basvuruId,
+                    KomisyonUyeId = atddikKomisyonUye.Id,
+                    KararId = yeniDurumId,
+                    Aciklama = aciklama,
+                    DegerlendirmeTarihi = DateTime.Now
+                });
+
+                basvuru.OlusturulmaTarihi = DateTime.Now;
+                await _context.SaveChangesAsync();
+
+                var atddikUyeIdleri = await _context.KomisyonUyeleri
+                    .Where(ku => ku.KomisyonId == atddikKomisyonUye.KomisyonId && ku.AktifMi == true)
+                    .Select(ku => ku.Id)
+                    .ToListAsync();
+
+                var atddikUyeSayisi = atddikUyeIdleri.Count;
+                var verilenOy = await _context.KomisyonDegerlendirmeleri
+                    .CountAsync(kd => kd.BasvuruId == basvuruId && atddikUyeIdleri.Contains(kd.KomisyonUyeId));
+
+                if (yeniDurumId == 5)
+                {
+                    // EKLEDİĞİMİZ KISIM:
+                    string currentUserName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Üye";
+                    string finalNote = $"(ATDDİK) {currentUserName}: {aciklama}";
+
+                    basvuru.DurumId = 5;
+                    ApplyAtddikNihaiKararNotu(basvuru, basvuruId, 5, finalNote);
+                }
+                else if (verilenOy < atddikUyeSayisi)
+                {
+                    basvuru.DurumId = (basvuru.DurumId == 7) ? 7 : 6;
+                }
+                else
+                {
+                    var tumOylar = await _context.KomisyonDegerlendirmeleri
+                        .Where(kd => kd.BasvuruId == basvuruId && atddikUyeIdleri.Contains(kd.KomisyonUyeId))
+                        .ToListAsync();
+                    var onaySayisi = tumOylar.Count(o => o.KararId == 3);
+                    var redSayisi = tumOylar.Count(o => o.KararId == 4);
+                    var revizeSayisi = tumOylar.Count(o => o.KararId == 5);
+
+                    if (redSayisi > 0 && redSayisi >= onaySayisi && redSayisi >= revizeSayisi)
+                        basvuru.DurumId = 4;
+                    else if (revizeSayisi > 0)
+                        basvuru.DurumId = 5;
+                    else
+                        basvuru.DurumId = 3;
+
+                    ApplyAtddikNihaiKararNotu(basvuru, basvuruId, basvuru.DurumId, aciklama);
+                }
+
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "KOMISYON_OYLAMA",
+                    $"ATDDİK üyesi oylamasını yaptı. Karar: {yeniDurumId}, Not: {aciklama}",
+                    "Basvurular", basvuruId);
+                if (yeniDurumId == 5 || verilenOy >= atddikUyeSayisi)
+                    await _bildirimService.BildirAtddikSonucAsync(basvuru, basvuru.DurumId);
+
+                return RedirectToPage();
+            }
+
+            var komisyonUye = await ResolveActiveKomisyonUyeligiAsync(userId.Value, atddikRoluMu: false);
+            if (komisyonUye == null) return RedirectToPage();
+
+            if (yeniDurumId == 4)
+            {
+                TempData["HataMesaji"] = "Birim komisyonu reddetme kararı veremez.";
+                return RedirectToPage();
+            }
+
+            var mevcutKarar = await _context.KomisyonDegerlendirmeleri
+                .FirstOrDefaultAsync(k => k.BasvuruId == basvuruId && k.KomisyonUyeId == komisyonUye.Id);
+
+            if (mevcutKarar != null) return RedirectToPage();
+
+            _context.KomisyonDegerlendirmeleri.Add(new KomisyonDegerlendirme
+            {
+                BasvuruId = basvuruId,
+                KomisyonUyeId = komisyonUye.Id,
+                KararId = yeniDurumId,
+                Aciklama = aciklama,
+                DegerlendirmeTarihi = DateTime.Now
+            });
+
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "KOMISYON_OYLAMA",
+                $"Birim Komisyonu üyesi oylamasını yaptı. Karar: {yeniDurumId}, Not: {aciklama}",
+                "Basvurular", basvuruId);
+
+            var birimUyeIdleri = await _context.KomisyonUyeleri
+                .Where(ku => ku.KomisyonId == komisyonUye.KomisyonId && ku.AktifMi == true) // Sadece aktif üyeleri say
+                .Select(ku => ku.Id)
+                .ToListAsync();
+
+            var toplamKomisyonUyeSayisi = birimUyeIdleri.Count;
+
+            var verilmisOySayisi = await _context.KomisyonDegerlendirmeleri
+                .CountAsync(kd => kd.BasvuruId == basvuruId && birimUyeIdleri.Contains(kd.KomisyonUyeId));
+
+            if (yeniDurumId == 5)
+            {
+                basvuru.DurumId = 5;
+            }
+            else if (verilmisOySayisi < toplamKomisyonUyeSayisi)
+            {
+                basvuru.DurumId = 2;
+            }
+            else
+            {
+                var tumOylar = await _context.KomisyonDegerlendirmeleri
+                    .Where(kd => kd.BasvuruId == basvuruId && birimUyeIdleri.Contains(kd.KomisyonUyeId))
+                    .ToListAsync();
+
+                var onaySayisi = tumOylar.Count(o => o.KararId == 3);
+                var redSayisi = tumOylar.Count(o => o.KararId == 4);
+                var revizeSayisi = tumOylar.Count(o => o.KararId == 5);
+
+                if (redSayisi > 0 && redSayisi >= onaySayisi && redSayisi >= revizeSayisi)
+                    basvuru.DurumId = 4;
+                else if (revizeSayisi > 0)
+                    basvuru.DurumId = 5;
+                else
+                    basvuru.DurumId = 3;
+            }
+
+            if (yeniDurumId == 5 && string.IsNullOrWhiteSpace(aciklama))
+            {
+                var notluDosyalar = await _context.BasvuruDosyalari
+                    .AsNoTracking()
+                    .Where(d => d.BasvurularId == basvuruId && !string.IsNullOrEmpty(d.RevizeNotu))
+                    .Select(d => $"{d.DosyaAdi}: {d.RevizeNotu}")
+                    .ToListAsync();
+
+                if (notluDosyalar.Any())
+                    aciklama = string.Join(" | ", notluDosyalar);
+            }
+
+            if (!string.IsNullOrWhiteSpace(aciklama))
+            {
+                string currentUserName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Üye";
+                string prefix = (yeniDurumId == 5) ? "(Birim Komisyonu) " : "";
+                string finalNote = $"{prefix}{currentUserName}: {aciklama}";
+
+                if (yeniDurumId == 5) basvuru.SonKararAciklama = finalNote;
+                _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+                {
+                    BasvuruId = basvuruId,
+                    Aciklama = finalNote,
+                    IslemTarihi = DateTime.Now,
+                    DurumId = basvuru.DurumId
+                });
+            }
+
+            basvuru.OlusturulmaTarihi = DateTime.Now;
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "BIRIM_KARAR_UYGULANDI",
+                $"Birim komisyonu kararı uygulandı. Yeni durum: {basvuru.DurumId}",
+                "Basvurular", basvuruId);
+
+            if (yeniDurumId == 5 || verilmisOySayisi >= toplamKomisyonUyeSayisi)
+                await _bildirimService.BildirBirimKomisyonSonucAsync(basvuru, basvuru.DurumId);
+
+            return RedirectToPage();
+        }
+
+
+
+        public async Task<IActionResult> OnPostFinalizeApplicationAsync(
+             int basvuruId,
+             IFormFile? form2,
+             IFormFile? form3,
+             IFormFile? form4)
+        {
+            await LoadSurecTakvimiAsync();
+
+            if (!IsBirimEvrakTeslimAcik)
+            {
+                TempData["HataMesaji"] = "İşlem Başarısız: Evrak teslim süresi (Komisyona Gönderme Tarihi) dışındasınız.";
+                return RedirectToPage();
+            }
+
+            if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            if (selectedRolId == 4)
+            {
+                TempData["HataMesaji"] = "Bu işlemi yalnızca Birim Komisyonu üyeleri gerçekleştirebilir.";
+                return RedirectToPage();
+            }
+
+            var komisyonUye = await ResolveActiveKomisyonUyeligiAsync(userId.Value, atddikRoluMu: false);
+            if (komisyonUye == null)
+            {
+                TempData["HataMesaji"] = "Bu işlemi gerçekleştirmek için yetkiniz bulunmuyor.";
+                return RedirectToPage();
+            }
+
+            var basvuru = await _context.Basvurular
+                .Include(b => b.Kullanici)
+                .FirstOrDefaultAsync(b => b.Id == basvuruId);
+            if (basvuru == null)
+            {
+                TempData["HataMesaji"] = "Başvuru kaydı bulunamadı.";
+                return RedirectToPage();
+            }
+
+            if (komisyonUye.Komisyon?.FakulteId != null && basvuru.Kullanici?.FakultesiId != komisyonUye.Komisyon.FakulteId)
+            {
+                TempData["HataMesaji"] = "Yalnızca kendi biriminize ait başvuruların formlarını yükleyebilirsiniz.";
+                return RedirectToPage();
+            }
+
+            if (basvuru.DurumId != 3)
+            {
+                TempData["HataMesaji"] = "Sadece 'Onay' durumundaki başvurular için karar formları yüklenebilir.";
+                return RedirectToPage();
+            }
+
+            var mevcutFormSayisi = await _context.BasvuruDosyalari
+                .Where(d => d.BasvurularId == basvuruId &&
+                            (d.DosyaTuru == "FINAL_FORM_2" || d.DosyaTuru == "FINAL_FORM_3" || d.DosyaTuru == "FINAL_FORM_4"))
+                .Select(d => d.DosyaTuru)
+                .Distinct()
+                .CountAsync();
+            if (mevcutFormSayisi >= 3)
+            {
+                TempData["Mesaj"] = "Bu başvurunun formları zaten yüklenmiştir; Birim Komisyonu Başkanının onayı beklenmektedir.";
+                return RedirectToPage();
+            }
+
+            if (!IsValidFile(form2) || !IsValidFile(form3) || !IsValidFile(form4) ||
+                Path.GetExtension(form2!.FileName).ToLowerInvariant() != ".pdf" ||
+                Path.GetExtension(form3!.FileName).ToLowerInvariant() != ".pdf" ||
+                Path.GetExtension(form4!.FileName).ToLowerInvariant() != ".pdf")
+            {
+                TempData["HataMesaji"] = "⚠ Yüklenen resmi belgeler geçerli birer PDF olmalıdır (Maks. 10MB).";
+                return RedirectToPage();
+            }
+            try
+            {
+                await KaydetTekDosyaAsync(form2, basvuru, "FINAL_FORM_2");
+                await KaydetTekDosyaAsync(form3, basvuru, "FINAL_FORM_3");
+                await KaydetTekDosyaAsync(form4, basvuru, "FINAL_FORM_4");
+
+                // Başvuru henüz ATDDİK'e (6) gitmez; DurumId=3 olarak Başkan onayına bekler
+                basvuru.OlusturulmaTarihi = DateTime.Now;
+                await _context.SaveChangesAsync();
+                await _logService.LogYazAsync(userId, "BIRIM_FORMLAR_YUKLENDI", "Islak imzalı Form 2-3-4 yüklendi ve Başkan onayına sunuldu.", "Basvurular", basvuruId);
+
+                TempData["BasariMesaji"] = "İmzalı formlar sisteme yüklendi. Başvuru, ATDDİK'e sevk edilmek üzere Birim Komisyonu Başkanının onayına sunuldu.";
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "FinalizeApplication sırasında hata.");
+                TempData["HataMesaji"] = "Sistem hatası: Belgeler kaydedilirken bir sorun oluştu.";
+            }
+
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostApproveDispatchToAtddikAsync(int basvuruId)
+        {
+            await LoadSurecTakvimiAsync();
+
+            if (!IsBirimEvrakTeslimAcik)
+            {
+                TempData["HataMesaji"] = "İşlem Başarısız: Evrak teslim süresi (Komisyona Gönderme Tarihi) dışındasınız.";
+                return RedirectToPage();
+            }
+
+            if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            if (selectedRolId == 4)
+            {
+                TempData["HataMesaji"] = "ATDDİK'e sevk işlemini yalnızca Birim Komisyonu Başkanı gerçekleştirebilir.";
+                return RedirectToPage();
+            }
+
+            var komisyonUye = await ResolveActiveKomisyonUyeligiAsync(userId.Value, atddikRoluMu: false);
+            if (komisyonUye == null || komisyonUye.UyelikTuruId != KomisyonUyelikBaskanId)
+            {
+                TempData["HataMesaji"] = "ATDDİK'e sevk işlemini yalnızca Birim Komisyonu Başkanı gerçekleştirebilir.";
+                return RedirectToPage();
+            }
+
+            var basvuru = await _context.Basvurular
+                .Include(b => b.Kullanici)
+                .FirstOrDefaultAsync(b => b.Id == basvuruId);
+            if (basvuru == null)
+            {
+                TempData["HataMesaji"] = "Başvuru kaydı bulunamadı.";
+                return RedirectToPage();
+            }
+
+            if (komisyonUye.Komisyon?.FakulteId != null && basvuru.Kullanici?.FakultesiId != komisyonUye.Komisyon.FakulteId)
+            {
+                TempData["HataMesaji"] = "Yalnızca kendi biriminize ait başvuruları ATDDİK'e sevk edebilirsiniz.";
+                return RedirectToPage();
+            }
+
+            if (basvuru.DurumId != 3)
+            {
+                TempData["HataMesaji"] = "Bu başvuru ATDDİK'e sevk edilmeye uygun durumda değil.";
+                return RedirectToPage();
+            }
+
+            var formSayisi = await _context.BasvuruDosyalari
+                .Where(d => d.BasvurularId == basvuruId &&
+                            (d.DosyaTuru == "FINAL_FORM_2" || d.DosyaTuru == "FINAL_FORM_3" || d.DosyaTuru == "FINAL_FORM_4"))
+                .Select(d => d.DosyaTuru)
+                .Distinct()
+                .CountAsync();
+            if (formSayisi < 3)
+            {
+                TempData["HataMesaji"] = "ATDDİK'e sevk etmeden önce Form 2, Form 3 ve Form 4 yüklenmiş olmalıdır.";
+                return RedirectToPage();
+            }
+
+            basvuru.DurumId = 6;
+            basvuru.OlusturulmaTarihi = DateTime.Now;
+            await _context.SaveChangesAsync();
+            await _bildirimService.BildirAtddikYeniBasvuruAsync(basvuru);
+            await _logService.LogYazAsync(userId, "BASVURU_NIHAI_ONAY", "Birim Komisyonu Başkanı onayıyla başvuru ATDDİK'e sevk edildi.", "Basvurular", basvuruId);
+
+            TempData["BasariMesaji"] = "Başvuru Başkan onayı ile ATDDİK incelemesine sevk edildi.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostApproveMultipleDispatchToAtddikAsync(string? basvuruIds)
+        {
+            await LoadSurecTakvimiAsync();
+
+            if (!IsBirimEvrakTeslimAcik)
+            {
+                TempData["HataMesaji"] = "İşlem Başarısız: Evrak teslim süresi (Komisyona Gönderme Tarihi) dışındasınız.";
+                return RedirectToPage();
+            }
+
+            if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            if (selectedRolId == 4)
+            {
+                TempData["HataMesaji"] = "Toplu sevk işlemini yalnızca Birim Komisyonu Başkanı gerçekleştirebilir.";
+                return RedirectToPage();
+            }
+
+            var komisyonUye = await ResolveActiveKomisyonUyeligiAsync(userId.Value, atddikRoluMu: false);
+            if (komisyonUye == null || komisyonUye.UyelikTuruId != KomisyonUyelikBaskanId)
+            {
+                TempData["HataMesaji"] = "Toplu sevk işlemini yalnızca Birim Komisyonu Başkanı gerçekleştirebilir.";
+                return RedirectToPage();
+            }
+
+            var idList = (basvuruIds ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(s => int.TryParse(s, out var id) ? id : 0)
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+
+            if (idList.Count == 0)
+            {
+                TempData["HataMesaji"] = "Lütfen toplu sevk edilecek en az bir başvuru seçiniz.";
+                return RedirectToPage();
+            }
+
+            var formluIds = new HashSet<int>(
+                await _context.BasvuruDosyalari.AsNoTracking()
+                    .Where(d => idList.Contains(d.BasvurularId) &&
+                                (d.DosyaTuru == "FINAL_FORM_2" || d.DosyaTuru == "FINAL_FORM_3" || d.DosyaTuru == "FINAL_FORM_4"))
+                    .GroupBy(d => d.BasvurularId)
+                    .Where(g => g.Select(x => x.DosyaTuru).Distinct().Count() >= 3)
+                    .Select(g => g.Key)
+                    .ToListAsync()
+            );
+
+            var query = _context.Basvurular
+                .Include(b => b.Kullanici)
+                .Where(b => idList.Contains(b.Id) && b.DurumId == 3 && formluIds.Contains(b.Id));
+
+            if (komisyonUye.Komisyon?.FakulteId != null)
+            {
+                var fakId = komisyonUye.Komisyon.FakulteId.Value;
+                query = query.Where(b => b.Kullanici != null && b.Kullanici.FakultesiId == fakId);
+            }
+
+            var basvurular = await query.ToListAsync();
+            if (basvurular.Count == 0)
+            {
+                TempData["HataMesaji"] = "Sevk edilebilecek uygun (formları yüklenmiş) başvuru bulunamadı.";
+                return RedirectToPage();
+            }
+
+            var simdi = DateTime.Now;
+            foreach (var b in basvurular)
+            {
+                b.DurumId = 6;
+                b.OlusturulmaTarihi = simdi;
+            }
+            await _context.SaveChangesAsync();
+
+            foreach (var b in basvurular)
+            {
+                await _bildirimService.BildirAtddikYeniBasvuruAsync(b);
+                await _logService.LogYazAsync(userId, "BASVURU_TOPLU_NIHAI_ONAY", "Birim Komisyonu Başkanı onayıyla toplu olarak ATDDİK'e sevk edildi.", "Basvurular", b.Id);
+            }
+
+            TempData["BasariMesaji"] = $"{basvurular.Count} adet başvuru Başkan onayı ile toplu olarak ATDDİK incelemesine sevk edildi.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostLogout()
+        {
+            // 1. Kullanıcı ID'sini session'dan alıyoruz
+            var userId = HttpContext.Session.GetInt32("UserId");
+
+            // 2. Eğer kullanıcı giriş yapmışsa (ID varsa) log yazıyoruz
+            if (userId.HasValue)
+            {
+                await _logService.LogYazAsync(userId.Value, "CIKIS", "Kullanıcı güvenli çıkış yaptı.");
+            }
+
+            // 3. Bilgileri siliyoruz ve Login'e atıyoruz
+            HttpContext.Session.Clear();
+            return RedirectToPage("/Login");
+        }
+
+        public async Task<IActionResult> OnGetNotificationsAsync()
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return Unauthorized();
+
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+
+            // 1. TEMEL GÜVENLİK: Sadece bu kullanıcıya (UserId) ait olan satırları getir.
+            IQueryable<Bildirim> query = _context.Bildirimler.AsNoTracking()
+                .Where(b => b.KullaniciId == userId.Value);
+
+            // 2. ROL BAZLI TİP FİLTRELEME: 
+            // Mehmet'in veritabanında 10 bildirimi olabilir ama o an hangi roldeyse sadece o role uygun "Tip"leri görmeli.
+
+            if (selectedRolId == 1 || selectedRolId == 2) // STANDART KULLANICI (Öğretim Elemanı)
+            {
+                // Standart kullanıcı SADECE kendi başvurusunun durum güncellemelerini görür.
+                // Asla "YENI_BASVURU_BIRIM" veya "ITIRAZ_GELDI" gibi komisyon bildirimlerini görmez.
+                query = query.Where(b =>
+                    b.Tip == "BASVURU_OLUSTURULDU" ||
+                    b.Tip == "BIRIM_SONUC" ||
+                    b.Tip == "ATDDIK_SONUC" ||
+                    b.Tip == "ATDDIK_SEVK" ||
+                    b.Tip == "REVIZE_ISTENDI"); // Kişisel süreç bildirimleri
+            }
+            else if (selectedRolId == 3) // BİRİM KOMİSYON ÜYESİ
+            {
+                // Komisyon üyesi roldeyken SADECE incelemesi gereken işleri görür.
+                query = query.Where(b =>
+                    b.Tip == "YENI_BASVURU_BIRIM" ||
+                    b.Tip == "REVIZE_TAMAMLANDI_BIRIM");
+            }
+            else if (selectedRolId == 4) // ATDDİK ÜYESİ
+            {
+                // ATDDİK üyesi roldeyken SADECE kendine gelen üst kurul işlerini görür.
+                query = query.Where(b =>
+                    b.Tip == "YENI_BASVURU_ATDDIK" ||
+                    b.Tip == "REVIZE_TAMAMLANDI_ATDDIK" ||
+                    b.Tip == "ITIRAZ_GELDI");
+            }
+            else if (IsOversightRole) // ADMIN / SEKRETERYA
+            {
+                // Admin her şeyi görebilir veya sadece sistem mesajlarını görebilir. 
+                // Mevcut yapıda kalsın veya ihtiyaç duyulursa buraya da özel tipler eklenebilir.
+            }
+
+            var notifications = await query
+                .OrderByDescending(b => b.OlusturmaTarihi)
+                .Take(50)
+                .Select(b => new
+                {
+                    id = b.Id,
+                    baslik = b.Baslik,
+                    mesaj = b.Mesaj,
+                    okunduMu = b.OkunduMu,
+                    tarih = b.OlusturmaTarihi,
+                    hedefView = b.HedefView,
+                    basvuruId = b.BasvuruId
+                })
+                .ToListAsync();
+
+            var unreadCount = await query
+                .CountAsync(b => !b.OkunduMu);
+
+            return new JsonResult(new { success = true, unreadCount, notifications });
+        }
+        public async Task<IActionResult> OnPostMarkNotificationReadAsync(int id)
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return Unauthorized();
+
+            var bildirim = await _context.Bildirimler
+                .FirstOrDefaultAsync(b => b.Id == id && b.KullaniciId == userId.Value);
+            if (bildirim == null) return NotFound();
+
+            bildirim.OkunduMu = true;
+            await _context.SaveChangesAsync();
+            return new JsonResult(new { success = true });
+        }
+
+        public async Task<IActionResult> OnPostMarkAllNotificationsReadAsync()
+        {
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return Unauthorized();
+
+            var okunmamis = await _context.Bildirimler
+                .Where(b => b.KullaniciId == userId.Value && !b.OkunduMu)
+                .ToListAsync();
+            foreach (var b in okunmamis) b.OkunduMu = true;
+            await _context.SaveChangesAsync();
+            return new JsonResult(new { success = true });
+        }
+
+        public async Task<IActionResult> OnPostSwitchRoleAsync([FromBody] SwitchRoleRequest request)
+        {
+
+
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return StatusCode(StatusCodes.Status401Unauthorized);
+            var userRole = await _context.Kullanici_Roller.Include(kr => kr.Rol).FirstOrDefaultAsync(kr => kr.KullaniciId == userId.Value && kr.RolId == request.RolId);
+            if (userRole == null) return StatusCode(StatusCodes.Status403Forbidden);
+            HttpContext.Session.SetInt32("SelectedRolId", userRole.RolId);
+            HttpContext.Session.SetString("SelectedRolAdi", userRole.Rol.RolAdi);
+            await HttpContext.Session.CommitAsync();
+            await _logService.LogYazAsync(userId, "ROL_DEGISTIRME", $"Kullanıcı {request.RolId} nolu role geçiş yaptı.");
+            return new JsonResult(new { success = true });
+        }
+
+        public async Task<IActionResult> OnPostMakaleCalculateAsync([FromBody] MakaleCalculationRequest request)
+        {
+            if (!ModelState.IsValid) return BadRequest(new { Success = false, Message = "Eksik bilgi." });
+            var result = await _academicPointService.HesaplaMakaleAsync(request);
+            if (!result.Success) return BadRequest(result);
+            return new JsonResult(result);
+        }
+        public async Task<IActionResult> OnPostUpdateAtddikReviewAsync(int basvuruId, string onayPuan, string? genelNot = null)
+        {
+            genelNot = (genelNot ?? "").Trim();
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (CurrentUserIsSekreterya() && !CurrentUserIsAdmin())
+                return new JsonResult(new { success = false, message = "Yetkisiz işlem." });
+
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            if (selectedRolId != 4)
+                return new JsonResult(new { success = false, message = "Bu işlem yalnızca ATDDİK üyelerine açıktır." });
+
+            await LoadSurecTakvimiAsync();
+            if (!IsAtddikIncelemeAcik && !IsItirazDegerlendirmeAcik)
+                return new JsonResult(new { success = false, message = "ATDDİK değerlendirme takvimi dışında puan güncellenemez." });
+
+            var basvuru = await _context.Basvurular.FindAsync(basvuruId);
+            if (basvuru == null) return new JsonResult(new { success = false, message = "Başvuru bulunamadı." });
+
+            if (!TryParseDecimalFlexible(onayPuan, out var onayPuanParsed))
+                return new JsonResult(new { success = false, message = "Puan formatı geçersiz." });
+
+            basvuru.OnaylananPuan = onayPuanParsed;
+            basvuru.OlusturulmaTarihi = DateTime.Now;
+
+            // ✅ DÜZELTME 1: logMesaj değişkeni artık kullanılıyor
+            string logMesaj = string.IsNullOrEmpty(genelNot)
+                ? $"ATDDİK tarafından nihai puan {onayPuanParsed.ToString("F2", CultureInfo.InvariantCulture)} olarak güncellendi."
+                : $"(ATDDİK) {genelNot} - Yeni Puan: {onayPuanParsed.ToString("F2", CultureInfo.InvariantCulture)}";
+
+            var not = new BasvuruDegerlendirmeNotu
+            {
+                BasvuruId = basvuruId,
+                Aciklama = logMesaj, // ✅ DÜZELTME 2: logMesaj kullanıldı
+                IslemTarihi = DateTime.Now,
+                DurumId = basvuru.DurumId
+            };
+
+            _context.BasvuruDegerlendirmeNotlari.Add(not);
+
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "ATDDIK_PUAN_REVIZE", logMesaj, "Basvurular", basvuruId); // ✅ DÜZELTME 3: logMesaj kullanıldı
+            return new JsonResult(new { success = true });
+        }
+        public class InputModel { public int FaaliyetId { get; set; } public int IndeksId { get; set; } public int? QSinifiId { get; set; } public int Id { get; set; } public int YazarSayisi { get; set; } = 1; public int YazarSirasi { get; set; } = 1; }
+        public class RolDto { public int RolId { get; set; } public string RolAdi { get; set; } }
+        public class SwitchRoleRequest { public int RolId { get; set; } }
+        public class DashboardStatsDto
+        {
+            public int ToplamBasvuru { get; set; }
+            public int BekleyenBasvuru { get; set; }
+            public int OnaylananBasvuru { get; set; }
+            public int ReddedilenBasvuru { get; set; }
+            public int RevizeBasvuru { get; set; }
+            public string HesaplananPuan { get; set; }
+            public int YeniBasvuruSayisi { get; set; }
+
+            public int ItirazSayisi { get; set; }
+        }
+        public class BasvuruOzetDto
+        {
+            public int Id { get; set; }
+            public string BasvuruNo { get; set; }
+            public string? BasvuruSahibi { get; set; }
+            public int DonemId { get; set; }
+            public string Donem { get; set; }
+            public string Tarih { get; set; }
+            public string Durum { get; set; }
+            public int DurumId { get; set; }
+            public bool HasUyeKarari { get; set; }
+            public string BeyanPuan { get; set; }
+            public bool IsRevisedReturn { get; set; }
+            public string? SonKararAciklama { get; set; }
+        }
+        public class DosyaDto { public int Id { get; set; } public string DosyaYolu { get; set; } public string DosyaAdi { get; set; } }
+        public class SidebarMenuItem { public string Title { get; set; } public string Action { get; set; } public string DomId { get; set; } public bool IsActive { get; set; } }
+
+        public class DonemOzetDto
+        {
+            public int Id { get; set; }
+            public string DonemAdi { get; set; } = "";
+            public int BasvuruSayisi { get; set; }
+        }
+
+        public class SekreteryaKullaniciSatirDto
+        {
+            public int Id { get; set; }
+            public string AdSoyad { get; set; } = "";
+            public string Email { get; set; } = "";
+            public string Unvan { get; set; } = "";
+            public string Fakulte { get; set; } = "";
+            public string Bolum { get; set; } = "";
+            public bool Aktif { get; set; }
+            public string RollerMetni { get; set; } = "";
+            public bool SekreteryaRoluVar { get; set; }
+            public bool BasvuruYapmisMi { get; set; }
+        }
+
+        public class AdminQSinifiRowDto
+        {
+            public int Id { get; set; }
+            public string IndeksAdi { get; set; } = "";
+            public string QSinifi { get; set; } = "";
+            public decimal Katsayi { get; set; }
+        }
+
+        public class AdminIndeksKatsayiRowDto
+        {
+            public int Id { get; set; }
+            public string IndeksAdi { get; set; } = "";
+            public decimal Katsayi { get; set; }
+        }
+
+        public class DonemMiniDto
+        {
+            public int Id { get; set; }
+            public string Ad { get; set; } = "";
+        }
+
+        public class SekreteryaFakulteKararOzetDto
+        {
+            public int FakulteId { get; set; }
+            public string FakulteAdi { get; set; } = "";
+            public bool HasBirimKomisyon { get; set; }
+            public bool HasAtddikKomisyon { get; set; }
+        }
+
+        public class KomisyonKararSatiriDto
+        {
+            public int BasvuruId { get; set; }
+            public string BasvuruNo { get; set; } = string.Empty;
+            public string BasvuruSahibi { get; set; } = string.Empty;
+            public string Durum { get; set; } = string.Empty;
+            public int DurumId { get; set; }
+            public bool FormlarYuklendiMi { get; set; }
+            public string UyeKararlariHtml { get; set; } = string.Empty;
+            public string BaskanKarari { get; set; } = string.Empty;
+        }
+        private async Task LoadKomisyonKararlariAsync()
+        {
+            if ((!IsKomisyonRole && !IsAtddikRole) || IsOversightRole)
+            {
+                KomisyonKararlari = new List<KomisyonKararSatiriDto>();
+                return;
+            }
+
+            var userId = HttpContext.Session.GetInt32("UserId");
+            var basvuruIds = BasvuruListesi.Select(b => b.Id).ToList();
+            var allCommissions = await _context.Komisyonlar.AsNoTracking().ToListAsync();
+            var bounds = BuildFakulteBolumsuzBirimTurMinMax(allCommissions);
+
+            var kararlar = await _context.KomisyonDegerlendirmeleri
+                .Include(k => k.KomisyonUye).ThenInclude(ku => ku.Komisyon)
+                .Include(k => k.KomisyonUye).ThenInclude(ku => ku.Kullanici).ThenInclude(u => u.Unvan)
+                .Where(k => basvuruIds.Contains(k.BasvuruId) && k.KomisyonUye.AktifMi == true)
+                .ToListAsync();
+
+            var finalFormYukluSet = new HashSet<int>(
+                await _context.BasvuruDosyalari.AsNoTracking()
+                    .Where(d => basvuruIds.Contains(d.BasvurularId) &&
+                                (d.DosyaTuru == "FINAL_FORM_2" || d.DosyaTuru == "FINAL_FORM_3" || d.DosyaTuru == "FINAL_FORM_4"))
+                    .GroupBy(d => d.BasvurularId)
+                    .Where(g => g.Select(x => x.DosyaTuru).Distinct().Count() >= 3)
+                    .Select(g => g.Key)
+                    .ToListAsync()
+            );
+
+            var kararGruplari = kararlar.GroupBy(k => k.BasvuruId).ToDictionary(g => g.Key, g => g.ToList());
+
+            KomisyonKararlari = BasvuruListesi.Select(b =>
+            {
+                kararGruplari.TryGetValue(b.Id, out var tumKararlar);
+                tumKararlar ??= new List<KomisyonDegerlendirme>();
+
+                // Bu başvuru için mevcut komisyona ait verilen oyları al
+                var oKomisyonunOylari = tumKararlar.Where(k => k.KomisyonUye != null && k.KomisyonUye.KomisyonId == CurrentKomisyonId).ToList();
+
+                // Mevcut komisyonun tüm AKTİF üyelerini (Normal Üyeler - Tür 2) getir
+                var komisyonunTumNormalUyeleri = KomisyonUyeleriListesi
+                    .Where(ku => ku.KomisyonId == CurrentKomisyonId && ku.UyelikTuruId == 2 && ku.AktifMi == true)
+                    .ToList();
+
+                // Mevcut komisyonun AKTİF başkanını (Tür 1) getir
+                var komisyonunBaskani = KomisyonUyeleriListesi
+                    .FirstOrDefault(ku => ku.KomisyonId == CurrentKomisyonId && ku.UyelikTuruId == 1 && ku.AktifMi == true);
+
+                // Oylama istatistikleri (Durum rozeti için gerekli)
+                int toplamUyeSayisi = KomisyonUyeleriListesi.Count(ku => ku.KomisyonId == CurrentKomisyonId && ku.AktifMi == true);
+                int verilenOySayisi = oKomisyonunOylari.Count;
+                bool oylamaTamamlandi = toplamUyeSayisi > 0 && verilenOySayisi >= toplamUyeSayisi;
+
+                bool hasUserVoted = oKomisyonunOylari.Any(k => k.KomisyonUye?.KullaniciId == userId);
+
+                string sonDurumMetni = "";
+                int viewDurumId = b.DurumId;
+                bool formlarYuklendiMi = finalFormYukluSet.Contains(b.Id);
+
+                // --- SON DURUM ROZET MANTIĞI ---
+                if (IsAtddikRole)
+                {
+                    if (b.DurumId == 3)
+                        sonDurumMetni = "<span class='badge bg-success py-2 px-3'><i class='bi bi-check-circle-fill me-1'></i> Onaylandı (Nihai)</span>";
+                    else if (b.DurumId == 4)
+                        sonDurumMetni = "<span class='badge bg-danger py-2 px-3'><i class='bi bi-x-circle-fill me-1'></i> Reddedildi (Nihai)</span>";
+                    else if (b.DurumId == 5)
+                        sonDurumMetni = "<span class='badge bg-warning text-dark py-2 px-3'><i class='bi bi-pencil-square me-1'></i> Revize İstendi</span>";
+                    else if (b.DurumId == 6 || b.DurumId == 7)
+                    {
+                        if (!oylamaTamamlandi)
+                            sonDurumMetni = $"<span class='badge bg-secondary py-2 px-3'><i class='bi bi-people-fill me-1'></i> Oylama Sürüyor ({verilenOySayisi}/{toplamUyeSayisi})</span>";
+                        else
+                            sonDurumMetni = "<span class='badge bg-info text-dark py-2 px-3'>Karar Hesaplanıyor</span>";
+                    }
+                    else
+                        sonDurumMetni = "<span class='badge bg-light text-dark py-2 px-3'>Beklemede</span>";
+                }
+                else
+                {
+                    bool isAtddikNihai = !string.IsNullOrEmpty(b.SonKararAciklama) && b.SonKararAciklama.Contains("(ATDDİK)");
+                    bool isAtddikRevise = b.DurumId == 5 && isAtddikNihai;
+
+                    if (isAtddikNihai && (b.DurumId == 3 || b.DurumId == 4))
+                    {
+                        sonDurumMetni = b.DurumId == 3
+                            ? "<span class='text-success fw-bold'>Onaylandı (ATDDİK)</span>"
+                            : "<span class='text-danger fw-bold'>Reddedildi (ATDDİK)</span>";
+                        viewDurumId = 6;
+                    }
+                    else if (b.DurumId == 6 || b.DurumId == 7 || isAtddikRevise)
+                    {
+                        sonDurumMetni = "<span class='badge bg-info text-dark py-2 px-3'><i class='bi bi-send-check'></i> ATDDİK'e sevk edildi</span>";
+                        viewDurumId = 6;
+                    }
+                    else if (!oylamaTamamlandi)
+                    {
+                        sonDurumMetni = $"<span class='badge bg-secondary py-2 px-3'><i class='bi bi-people-fill me-1'></i> Oylama Devam Ediyor ({verilenOySayisi}/{toplamUyeSayisi})</span>";
+                        viewDurumId = 2;
+                    }
+                    else if (b.DurumId == 3)
+                    {
+                        sonDurumMetni = formlarYuklendiMi
+                            ? "<span class='badge bg-primary py-2 px-3'><i class='bi bi-file-earmark-check me-1'></i> Formlar Yüklendi · Başkan Onayı Bekliyor</span>"
+                            : "<span class='text-primary fw-bold'><i class='bi bi-check-all'></i> Oylama Tamamlandı</span>";
+                    }
+                    else if (b.DurumId == 5)
+                    {
+                        sonDurumMetni = "<span class='text-warning fw-bold'>Revize İstendi</span>";
+                    }
+                    else
+                    {
+                        sonDurumMetni = hasUserVoted ? "Oylamanız Tamamlandı" : "Oylama Bekleniyor";
+                    }
+                }
+
+                // --- ÜYE KARARLARI LİSTESİ (İSİM: KARAR VEYA İSİM: -) ---
+                var uyeKararlarHtmlList = komisyonunTumNormalUyeleri.Select(uye =>
+                {
+                    var oy = oKomisyonunOylari.FirstOrDefault(k => k.KomisyonUyeId == uye.Id);
+                    string kararMetni = "-"; // Varsayılan: Oy yoksa tire
+                    if (oy != null)
+                    {
+                        kararMetni = oy.KararId switch { 3 => "Onay", 4 => "Red", 5 => "Revize", _ => "-" };
+                    }
+                    return $"{uye.Kullanici.Ad} {uye.Kullanici.Soyad}: {kararMetni}";
+                }).ToList();
+
+                // --- BAŞKAN KARARI (İSİM: KARAR VEYA İSİM: -) ---
+                string baskanMetni = "—"; // Komisyonda baskan tanımı yoksa
+                if (komisyonunBaskani != null)
+                {
+                    var baskanOyu = oKomisyonunOylari.FirstOrDefault(k => k.KomisyonUyeId == komisyonunBaskani.Id);
+                    string baskanKararMetni = "-"; // Oy yoksa tire
+                    if (baskanOyu != null)
+                    {
+                        baskanKararMetni = baskanOyu.KararId switch { 3 => "Onay", 4 => "Red", 5 => "Revize", _ => "-" };
+                    }
+                    baskanMetni = $"{komisyonunBaskani.Kullanici.Ad} {komisyonunBaskani.Kullanici.Soyad}: {baskanKararMetni}";
+                }
+
+                return new KomisyonKararSatiriDto
+                {
+                    BasvuruId = b.Id,
+                    BasvuruNo = b.BasvuruNo,
+                    BasvuruSahibi = b.BasvuruSahibi ?? "-",
+                    Durum = sonDurumMetni,
+                    DurumId = viewDurumId,
+                    FormlarYuklendiMi = formlarYuklendiMi,
+                    UyeKararlariHtml = uyeKararlarHtmlList.Count == 0 ? "<span class='text-muted small'>Üye Atanmamış</span>" : string.Join("<br/>", uyeKararlarHtmlList),
+                    BaskanKarari = baskanMetni
+                };
+            }).ToList();
+        }
+
+        public async Task<IActionResult> OnPostImpersonateAsync(int targetUserId)
+        {
+            var selectedRolId = HttpContext.Session.GetInt32("SelectedRolId");
+            if (selectedRolId != 7) return Forbid(); // Sadece SuperUser yapabilir
+
+            var user = await _context.Kullanicilar
+                .Include(u => u.Unvan)
+                .FirstOrDefaultAsync(u => u.Id == targetUserId);
+
+            if (user != null)
+            {
+                // Gerçek SuperUser ID'sini yedekle (Geri dönmek istersen diye)
+                HttpContext.Session.SetInt32("OriginalUserId", HttpContext.Session.GetInt32("UserId") ?? 0);
+
+                // Kimliğine bürün
+                HttpContext.Session.SetInt32("UserId", user.Id);
+                HttpContext.Session.SetString("UserName", $"{user.Ad} {user.Soyad}");
+                HttpContext.Session.SetString("UserUnvan", user.Unvan?.UnvanAdi ?? "");
+
+                // Hedef kullanıcının rollerinden birini seç
+                var role = await _context.Kullanici_Roller
+                    .Include(kr => kr.Rol)
+                    .FirstOrDefaultAsync(kr => kr.KullaniciId == user.Id);
+                if (role != null)
+                {
+                    HttpContext.Session.SetInt32("SelectedRolId", role.RolId);
+                    HttpContext.Session.SetString("SelectedRolAdi", role.Rol?.RolAdi ?? "");
+                }
+                else
+                {
+                    HttpContext.Session.Remove("SelectedRolId");
+                    HttpContext.Session.Remove("SelectedRolAdi");
+                }
+                await HttpContext.Session.CommitAsync();
+
+                return RedirectToPage("/Index");
+            }
+            return RedirectToPage();
+        }
+        private bool IsValidFile(IFormFile? file)
+        {
+            if (file == null || file.Length == 0) return false;
+
+            // 1. Dosya boyutu kontrolü (Örn: 10MB)
+            long maxFileSize = 10 * 1024 * 1024;
+            if (file.Length > maxFileSize) return false;
+
+            // 2. İzin verilen uzantılar
+            var allowedExtensions = new[] { ".pdf", ".jpg", ".jpeg", ".png" };
+            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+
+            if (string.IsNullOrEmpty(extension) || !allowedExtensions.Contains(extension))
+                return false;
+
+            // 3. Tehlikeli Çift Uzantı Kontrolü (.pdf.exe engelleme)
+            var fileName = Path.GetFileName(file.FileName).ToLowerInvariant();
+            string[] dangerExtensions = { "exe", "php", "js", "asp", "aspx", "cshtml", "config", "sh", "bat", "msi" };
+            var parts = fileName.Split('.', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 1 && parts.Skip(1).Any(p => dangerExtensions.Contains(p)))
+                return false;
+
+            // 4. MIME Tipi Doğrulaması
+            var allowedMimeTypes = new[] { "application/pdf", "image/jpeg", "image/png" };
+            if (!allowedMimeTypes.Contains((file.ContentType ?? "").ToLowerInvariant()))
+                return false;
+
+            return true;
+        }
+
+        public async Task<IActionResult> OnPostFetchYoksisDataAsync(
+
+    [FromForm] string yoksisAdSoyad,
+    [FromForm] string? yoksisForceRefresh)
+        {
+            yoksisAdSoyad = (yoksisAdSoyad ?? "").Trim();
+
+            var sessionUserId = HttpContext.Session.GetInt32("UserId");
+            if (sessionUserId == null)
+                return new JsonResult(new { success = false, message = "Oturum bulunamadı. Lütfen yeniden giriş yapın." });
+
+            // Hata yönetimi için try bloğunu burada başlatıyoruz
+            try
+            {
+                if (string.IsNullOrWhiteSpace(yoksisAdSoyad))
+                    return new JsonResult(new { success = false, message = "Ad Soyad boş olamaz." });
+
+                var trimmed = yoksisAdSoyad.Trim();
+                var aramaKey = NormalizeYoksisAramaMetni(trimmed);
+                if (aramaKey.Length < 3)
+                    return new JsonResult(new { success = false, message = "Lütfen en az 3 karakter içeren bir Ad Soyad giriniz." });
+
+                var forceRefresh = string.Equals(yoksisForceRefresh, "true", StringComparison.OrdinalIgnoreCase)
+                    || yoksisForceRefresh == "1";
+
+                if (!forceRefresh)
+                {
+                    var cached = await _context.YoksisAktarimKayitlari.AsNoTracking()
+                        .FirstOrDefaultAsync(x => x.KullaniciId == sessionUserId.Value && x.AramaMetni == aramaKey);
+                    if (cached != null && !string.IsNullOrEmpty(cached.FaaliyetlerJson))
+                    {
+                        var list = JsonSerializer.Deserialize<List<YoksisFaaliyetDto>>(cached.FaaliyetlerJson, _jsonOptions)
+                                   ?? new List<YoksisFaaliyetDto>();
+                        return new JsonResult(new
+                        {
+                            success = true,
+                            fromCache = true,
+                            arastirmaciAdi = cached.ArastirmaciAdi,
+                            data = list
+                        });
+                    }
+                }
+
+                var kullanici = await _context.Kullanicilar.AsNoTracking()
+                    .FirstOrDefaultAsync(u => u.Id == sessionUserId.Value);
+                int unvanId;
+                if (kullanici?.UnvanId is int uid)
+                    unvanId = uid;
+                else
+                {
+                    unvanId = await _context.Unvanlar.OrderBy(u => u.Id).Select(u => u.Id).FirstOrDefaultAsync();
+                    if (unvanId == 0)
+                        return new JsonResult(new { success = false, message = "Ünvan tanımı bulunamadı; lütfen profilinizde ünvan seçin." });
+                }
+                var sonuc = await _yoksisService.YoksisVerileriniGetirAsync(trimmed, "Giresun Üniversitesi", unvanId);
+
+                if (!sonuc.Success)
+                    return new JsonResult(new { success = false, message = sonuc.ErrorMessage });
+
+                var json = JsonSerializer.Serialize(sonuc.Faaliyetler, _jsonOptions);
+                var now = DateTime.UtcNow;
+                var row = await _context.YoksisAktarimKayitlari
+                    .FirstOrDefaultAsync(x => x.KullaniciId == sessionUserId.Value && x.AramaMetni == aramaKey);
+                if (row == null)
+                {
+                    _context.YoksisAktarimKayitlari.Add(new YoksisAktarimKaydi
+                    {
+                        KullaniciId = sessionUserId.Value,
+                        AramaMetni = aramaKey,
+                        ArastirmaciAdi = sonuc.ArastirmaciAdi,
+                        FaaliyetlerJson = json,
+                        OlusturulmaTarihi = now,
+                        GuncellenmeTarihi = now
+                    });
+                }
+                else
+                {
+                    row.ArastirmaciAdi = sonuc.ArastirmaciAdi;
+                    row.FaaliyetlerJson = json;
+                    row.GuncellenmeTarihi = now;
+                }
+                await _context.SaveChangesAsync();
+
+                return new JsonResult(new
+                {
+                    success = true,
+                    fromCache = false,
+                    arastirmaciAdi = sonuc.ArastirmaciAdi,
+                    data = sonuc.Faaliyetler
+                });
+            }
+            catch (Exception ex)
+            {
+                // Session'dan ismi alalım
+                string fullName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Kullanıcı";
+                int? currentId = HttpContext.Session.GetInt32("UserId");
+
+                _context.SystemLogs.Add(new SystemLog
+                {
+                    Timestamp = DateTime.Now,
+                    // MESAJIN BAŞINA İSMİ EKLEDİK:
+                    Message = $"[{fullName}] - Hata: {ex.Message}",
+                    StackTrace = ex.StackTrace,
+                    UserId = currentId?.ToString(),
+                    IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    Level = "Error"
+                });
+                await _context.SaveChangesAsync();
+                return BadRequest("Detaylar yüklenirken bir hata oluştu.");
+            }
+        }
+    }
+}

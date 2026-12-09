@@ -1,0 +1,2845 @@
+@page "/Index"
+@model ATOSIS.Pages.IndexModel
+@{
+    ViewData["Title"] = "Ana Sayfa";
+    var isKomisyon = Model.IsKomisyonRole.ToString().ToLower();
+    var isKomisyonBaskani = Model.IsKomisyonBaskani.ToString().ToLower();
+    var isOversightRole = Model.IsOversightRole.ToString().ToLower();
+    var isAdminRole = Model.IsAdminRole.ToString().ToLower();
+    var hasError = !string.IsNullOrEmpty(Model.HataMesaji) ? "true" : "false";
+    var colClass = "col-xl-4 col-md-6 mb-4";
+    var basvuruBasarili = Model.BasvuruBasarili.ToString().ToLower();
+    var forceDashboard = Model.ForceDashboardAfterLogin.ToString().ToLower();
+}
+
+<!DOCTYPE html>
+<html lang="tr" class="index-page">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>@ViewData["Title"]</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">
+    <link href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css" rel="stylesheet">
+
+    <link href="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/css/tom-select.bootstrap5.min.css" rel="stylesheet">
+    <style>
+            .ts-control {
+                border-radius: 0.375rem !important;
+                min-height: 38px !important;
+            }
+
+            .ts-dropdown {
+                border-radius: 0.375rem !important;
+            }
+    </style>
+    <link rel="stylesheet" href="~/css/site.css" />
+    <style>
+        .custom-circle-icon {
+            width: 75px;
+            height: 75px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+        }
+
+            .custom-circle-icon i {
+                font-size: 2rem !important;
+                color: white;
+            }
+        .user-profile-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        .user-profile-icon {
+            font-size: 2.8rem;
+            line-height: 1;
+            display: flex;
+            align-items: center;
+            color: white;
+        }
+
+        .user-details {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            text-align: left;
+        }
+        /* Komisyon Üye Kartları */
+        .member-card {
+            background: white;
+            border-radius: 15px;
+            padding: 25px;
+            text-align: center;
+            box-shadow: 0 6px 15px rgba(0,0,0,0.06);
+            border: 1px solid #eee;
+            transition: all 0.3s ease;
+            height: 100%;
+        }
+
+        .member-avatar {
+            font-size: 3.5rem;
+            color: #1e3c72;
+            margin-bottom: 15px;
+        }
+        .role-dropdown {
+            width: 100% !important;
+            white-space: normal !important; 
+            height: auto !important;
+            line-height: 1.2 !important;
+            padding: 10px !important;
+            font-size: 13px !important;
+        }
+            .role-dropdown option {
+                font-size: 12px;
+                padding: 10px;
+            }
+        .role-selector {
+            padding: 0 5px;
+        }
+    </style>
+</head>
+<body>
+
+    <button id="menuBtn" class="menu-toggle-fixed" onclick="toggleSidebar()">
+        <svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+        </svg>
+    </button>
+
+    <div class="main-header header-gradient-style" id="mainHeader">
+        <div class="header-left">
+            <div class="header-title">
+                <img src="/img/logo.png" alt="Logo" class="header-logo">
+                <div>
+                    <h1>GİRESUN ÜNİVERSİTESİ</h1>
+                    <p>Akademik Teşvik Ödeneği Sistemi</p>
+                </div>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="notification-wrapper" id="notificationWrapper">
+                <button type="button" class="notification-bell-btn" id="notificationBellBtn" aria-label="Bildirimler">
+                    <i class="bi bi-bell"></i>
+                    <span class="notification-badge d-none" id="notificationBadge">0</span>
+                </button>
+                <div class="notification-dropdown d-none" id="notificationDropdown">
+                    <div class="notification-dropdown-header">
+                        <span class="notification-dropdown-title">Bildirimler</span>
+                        <button type="button" class="notification-mark-all-btn" id="markAllReadBtn">Tümünü okundu işaretle</button>
+                    </div>
+                    <div class="notification-list" id="notificationList">
+                        <div class="notification-empty">Bildirim bulunmuyor.</div>
+                    </div>
+                </div>
+            </div>
+            <div class="user-profile-wrapper">
+                <div class="user-profile-icon">
+                    <i class="bi bi-person-circle"></i>
+                </div>
+                <div class="user-details">
+                    <div class="name" style="font-weight: bold; font-size: 15px;">@Model.UserName</div>
+                    @if (!string.IsNullOrEmpty(Model.UserUnvan))
+                    {
+                        <div class="unvan" style="font-size: 12px; opacity: 0.85;">@Model.UserUnvan</div>
+                    }
+                </div>
+            </div>
+            <form method="post" asp-page-handler="Logout" style="margin: 0; margin-left: 15px;">
+                <button type="submit" class="logout-btn">Çıkış</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            @if (Model.UserRoles.Count > 1)
+            {
+                <div class="role-selector">
+                    <label style="color: white; font-size: 12px; margin-bottom: 8px; display: block; opacity: 0.9;">Aktif Rol</label>
+                    <select class="role-dropdown" id="roleSelector">
+                        @foreach (var role in Model.UserRoles)
+                        {
+                            var isSelected = role.RolId == (int?)ViewData["SeciliRolId"];
+                            <option value="@role.RolId" selected="@(isSelected ? "selected" : null)">@role.RolAdi</option>
+                        }
+                    </select>
+                </div>
+            }
+            else
+            {
+                <div class="role-selector">
+                    <label style="color: white; font-size: 12px; margin-bottom: 8px; display: block; opacity: 0.9;">Aktif Rol</label>
+                    <div class="role-dropdown" style="cursor: default; background-image: none; display: flex; align-items: center;">
+                        @Model.UserRole
+                    </div>
+                </div>
+            }
+        </div>
+        <ul class="sidebar-menu">
+            @if (Model.IsSuperUser)
+            {
+                @* SÜPER KULLANICI (DEVELOPER) ÖZEL MENÜSÜ *@
+
+                <li class="sidebar-divider" style="color: #6c757d; font-size: 10px; padding: 10px 20px; border-top: 1px solid #343a40; margin-top: 10px;">SİSTEM</li>
+
+                <li>
+                    <a onclick="showView('system-dev')" id="link-system-dev" style="color: #ffc107 !important; font-weight: bold;">
+                        <i class="bi bi-cpu-fill me-2"></i> Sistem Logları / Debug
+                    </a>
+                </li>
+
+                <li><a onclick="showView('help')" id="link-help"><i class="bi bi-info-circle me-2"></i>Yardımcı Bilgiler / Formlar</a></li>
+            }
+            else
+            {
+                @* DİĞER TÜM ROLLER (ADMİN, KOMİSYON, HOCA) BURADA *@
+                <li><a onclick="showView('dashboard')" id="link-dashboard" class="active">Genel Bakış</a></li>
+
+                @if (Model.IsAdminRole || Model.IsSekreteryaRole || Model.IsKomisyonRole || Model.IsAtddikRole)
+                {
+                    <li><a onclick="showAndFilter('incoming-apps', null, 'incomingAppsTable')" id="link-incoming-apps">Gelen Başvurular</a></li>
+
+                    @if (Model.IsOversightRole)
+                    {
+                        <li><a onclick="showView('secretariat-commission-decisions')" id="link-secretariat-commission-decisions">Komisyon Kararları</a></li>
+                        <li><a onclick="showView('all-users')" id="link-all-users">Tüm Kullanıcılar</a></li>
+                        <li><a onclick="showView('secretariat-commissions')" id="link-secretariat-commissions">Komisyon Atamaları</a></li>
+                        <li><a onclick="showView('process-calendar')" id="link-process-calendar">Süreç Takvimi Yönetimi</a></li>
+
+                        @if (Model.IsAdminRole)
+                        {
+                            <li><a onclick="showView('admin-panel')" id="link-admin-panel">Admin — Katsayılar</a></li>
+                        }
+                    }
+                    else
+                    {
+                        <li><a onclick="showView('commission-decisions')" id="link-commission-decisions">Komisyon Kararları</a></li>
+                        @if (Model.BaskaninBirimKomisyonu != null)
+                        {
+                            <li><a onclick="showView('baskan-birim-uyeler')" id="link-baskan-birim-uyeler">Komisyon Üye Yönetimi</a></li>
+                        }
+                    }
+                }
+                else
+                {
+                    <li><a onclick="showView('new-application')" id="link-new-application">Yeni Başvuru</a></li>
+                    <li><a onclick="showView('user-applications')" id="link-user-applications">Başvurularım</a></li>
+                    <li><a onclick="showView('calculator')" id="link-calculator">Akademik Teşvik Puanı Hesaplama</a></li>
+                }
+
+                <li><a onclick="showView('help')" id="link-help">Yardımcı Bilgiler / Formlar</a></li>
+            }
+        </ul>
+    </div>
+
+    <div class="main-content" id="mainContent">
+
+    <!-- 1. DASHBOARD VIEW -->
+    <div id="view-dashboard" class="view-section active">
+        <div class="content-header text-center">
+            @if (Model.IsAdminRole)
+            {
+                <h2>Yönetici Paneli</h2>
+                <p>Sekreteryanın tüm işlevlerine ek olarak puan hesaplama katsayılarını (ünvan, indeks, Q, nitelik, faaliyet kategorisi) düzenleyebilir ve kullanıcılara Sekreterya rolü atayabilirsiniz. Başvuru değerlendirme ve oylama salt okunurdur.</p>
+            }
+            else if (Model.IsOversightRole)
+            {
+                <h2>Sekreterya Paneli</h2>
+                <p>Tüm akademik dönemlerdeki başvuruları, kullanıcıları ve komisyon yapılarını izleyebilir; Yardımcı Bilgiler / Formlar listesine başlık, metin ve isteğe bağlı bağlantı ekleyebilirsiniz. Karar ve oylama işlemleri salt okunurdur.</p>
+            }
+            else if (Model.IsAtddikRole)
+            {
+                    <h2>Akademik Teşvik Düzenleme, Denetleme ve İtiraz Komisyonu</h2>
+                <p>Birimlerden gelen başvuruları inceleyebilir ve nihai karara bağlayabilirsiniz.</p>
+            }
+            else if (Model.IsKomisyonRole)
+            {
+                <h2>Birim Komisyonu Paneli</h2>
+                <p>Biriminizdeki başvuruların özet durumunu izleyebilirsiniz.</p>
+            }
+            else
+            {
+                <h2>Genel Bakış</h2>
+                <p>Akademik teşvik başvurularınızın özet istatistikleri.</p>
+            }
+        </div>
+
+        @if (Model.IsOversightRole && Model.DonemOzetleri != null && Model.DonemOzetleri.Count > 0)
+        {
+            <div class="row justify-content-center mt-3 mb-2 px-2">
+                <div class="col-12">
+                    <div class="alert alert-light border shadow-sm py-3">
+                        <div class="fw-bold text-primary mb-2"><i class="bi bi-funnel me-1"></i> Akademik döneme göre başvuru filtresi</div>
+                        <p class="small text-muted mb-2">Önce dönem seçerek listeyi daraltın; tümünü görmek için &quot;Tüm dönemler&quot; kullanın.</p>
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <a class="btn btn-sm @(Model.SekreteryaDonemFiltreId == null || Model.SekreteryaDonemFiltreId <= 0 ? "btn-primary" : "btn-outline-primary")" href="?donemFilter=0">Tüm dönemler</a>
+                            @foreach (var d in Model.DonemOzetleri)
+                            {
+                                <a class="btn btn-sm @(Model.SekreteryaDonemFiltreId == d.Id ? "btn-primary" : "btn-outline-secondary")"
+                                   href="?donemFilter=@d.Id" title="@d.BasvuruSayisi başvuru">
+                                    @d.DonemAdi <span class="badge bg-light text-dark ms-1">@d.BasvuruSayisi</span>
+                                </a>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+
+<div class="row justify-content-center mt-4">
+    <!-- 1. KART: Toplam Başvuru / Başvurularım / Gelen Başvurular -->
+    <div class="@colClass">
+        <div class="stat-card" style="cursor: pointer;"
+             onclick="@(Model.IsKomisyonRole || Model.IsAtddikRole ? "showAndFilter('incoming-apps', null, 'incomingAppsTable')" : "showAndFilter('user-applications', null, 'userAppsTable')")">
+            <div class="stat-info">
+                <h3>@Model.DashboardData.ToplamBasvuru</h3>
+                <p>
+                    @if (Model.IsAtddikRole) { <text>Gelen Başvurular</text> }
+                    else if (Model.IsKomisyonRole || Model.IsOversightRole) { <text>Toplam Başvuru</text> }
+                    else { <text>Başvurularım</text> }
+                </p>
+            </div>
+            <div class="custom-circle-icon bg-atos-blue">
+                <i class="bi bi-folder2-open"></i>
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. KART: ATDDİK ise Gelen İtirazlar, Değilse Yeni Başvuru -->
+@if (Model.IsAtddikRole)
+{
+    <div class="@colClass">
+        <div class="stat-card" style="cursor: pointer;" onclick="showAndFilter('incoming-apps', 7, 'incomingAppsTable')">
+            <div class="stat-info">
+                <h3>@Model.DashboardData.ItirazSayisi</h3>
+                <p>Gelen İtirazlar</p>
+            </div>
+            <div class="custom-circle-icon" style="background-color: #6f42c1;">
+                <i class="bi bi-shield-exclamation"></i>
+            </div>
+        </div>
+    </div>
+}
+else if (Model.IsKomisyonRole || Model.IsOversightRole)
+{
+    <div class="@colClass">
+        <div class="stat-card" style="cursor: pointer;"
+             onclick="showAndFilter('incoming-apps', 1, 'incomingAppsTable')">
+            <div class="stat-info">
+                <h3>@Model.DashboardData.YeniBasvuruSayisi</h3>
+                <p>Yeni Başvuru</p>
+            </div>
+            <div class="custom-circle-icon bg-primary">
+                <i class="bi bi-plus-lg"></i>
+            </div>
+        </div>
+    </div>
+}
+    <!-- 3. KART: Onaylanan / ATDDİK Kararları -->
+    <div class="@colClass">
+        @{
+            bool isUnitOnly = Model.IsKomisyonRole && !Model.IsAtddikRole && !Model.IsOversightRole;
+            string approveIcon = isUnitOnly ? "bi-shield" : "bi-check-lg";
+            string approveLabel = isUnitOnly ? "ATDDİK Kararları" : "Onaylanan";
+            
+            string approveClick = isUnitOnly
+                ? "showAndFilterMulti('incoming-apps', [3, 4], 'incomingAppsTable')"
+                : (Model.IsAtddikRole ? "showAndFilter('incoming-apps', 3, 'incomingAppsTable')" : "showAndFilter('user-applications', 3, 'userAppsTable')");
+        }
+        <div class="stat-card" style="cursor: pointer;" onclick="@approveClick">
+            <div class="stat-info">
+                <h3>@Model.DashboardData.OnaylananBasvuru</h3>
+                <p>@approveLabel</p>
+            </div>
+            <div class="custom-circle-icon" style="background-color: #1cc88a;">
+                <i class="bi @approveIcon"></i>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row justify-content-center">
+    <!-- 4. KART: Reddedilen -->
+    @if (!Model.IsKomisyonRole || Model.IsAtddikRole || Model.IsOversightRole)
+    {
+        <div class="@colClass">
+            <div class="stat-card" style="cursor: pointer;"
+                 onclick="@(Model.IsKomisyonRole || Model.IsAtddikRole ? "showAndFilter('incoming-apps', 4, 'incomingAppsTable')" : "showAndFilter('user-applications', 4, 'userAppsTable')")">
+                <div class="stat-info">
+                    <h3>@Model.DashboardData.ReddedilenBasvuru</h3>
+                    <p>Reddedilen</p>
+                </div>
+                <div class="custom-circle-icon" style="background-color: #e74a3b;">
+                    <i class="bi bi-x-lg"></i>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- 5. KART: İnceleme Bekleyen -->
+    <div class="@colClass">
+        @{
+            string pendingClick = (!Model.IsKomisyonRole && !Model.IsAtddikRole && !Model.IsOversightRole)
+                ? "showAndFilterMulti('user-applications', [1, 2, 6, 7], 'userAppsTable')"
+                : (Model.IsAtddikRole ? "showAndFilterMulti('incoming-apps', [1, 2], 'incomingAppsTable')" : "showAndFilter('incoming-apps', 2, 'incomingAppsTable')");
+        }
+        <div class="stat-card" style="cursor: pointer;" onclick="@pendingClick">
+            <div class="stat-info">
+                <h3>@Model.DashboardData.BekleyenBasvuru</h3>
+                <p>İnceleme Bekleyen</p>
+            </div>
+            <div class="custom-circle-icon bg-atos-gray">
+                <i class="bi bi-hourglass-split"></i>
+            </div>
+        </div>
+    </div>
+
+                <!-- 6. KART: Revize Kartı -->
+                <div class="@colClass">
+                    <div class="stat-card" style="cursor: pointer;"
+                         onclick="@(Model.IsKomisyonRole || Model.IsAtddikRole || Model.IsOversightRole ? "showAndFilter('incoming-apps', 5, 'incomingAppsTable')" : "showAndFilter('user-applications', 5, 'userAppsTable')")">
+                        <div class="stat-info">
+                            <h3>@Model.DashboardData.RevizeBasvuru</h3>
+                            <p>Revize İstenen</p>
+                        </div>
+                        <div class="custom-circle-icon" style="background-color: #f6c23e;">
+                            <i class="bi bi-pencil-square"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- DUYURULAR PANELİ (GENEL BAKIŞ) -->
+            <div class="row justify-content-center mt-4">
+                <div class="col-12">
+                    <div class="card shadow-sm border-0 rounded-3">
+                        <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom">
+                            <div class="d-flex align-items-center gap-2">
+                                <i class="bi bi-megaphone-fill text-primary fs-5"></i>
+                                <h5 class="mb-0 fw-bold" style="color: #1e3c72;">Duyurular</h5>
+                                @if (Model.Duyurular != null && Model.Duyurular.Count > 0)
+                                {
+                                    <span class="badge bg-primary rounded-pill">@Model.Duyurular.Count</span>
+                                }
+                            </div>
+                            @if (Model.IsOversightRole)
+                            {
+                                <button type="button" class="btn btn-primary btn-sm shadow-sm" data-bs-toggle="modal" data-bs-target="#yardimciAddModal">
+                                    <i class="bi bi-plus-lg me-1"></i> Duyuru Ekle
+                                </button>
+                            }
+                        </div>
+                        <div class="card-body p-0">
+                            @if (Model.Duyurular == null || Model.Duyurular.Count == 0)
+                            {
+                                <div class="text-center text-muted py-4 small">
+                                    <i class="bi bi-info-circle me-1"></i> Henüz yayınlanmış bir duyuru bulunmuyor.
+                                </div>
+                            }
+                            else
+                            {
+                                <ul class="list-group list-group-flush" id="dashboardDuyurularList" style="max-height: 360px; overflow-y: auto;">
+                                    @foreach (var d in Model.Duyurular)
+                                    {
+                                        <li class="list-group-item d-flex align-items-start justify-content-between gap-3 flex-wrap py-3">
+                                            <div class="d-flex align-items-start flex-grow-1 min-w-0">
+                                                <i class="bi bi-pin-angle-fill text-primary me-2 mt-1 flex-shrink-0"></i>
+                                                <div class="min-w-0">
+                                                    @if (!string.IsNullOrWhiteSpace(d.Url))
+                                                    {
+                                                        <a class="text-decoration-none fw-semibold" target="_blank" rel="noopener noreferrer" href="@d.Url">
+                                                            @d.Baslik <i class="bi bi-box-arrow-up-right small ms-1"></i>
+                                                        </a>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="fw-semibold d-block text-dark">@d.Baslik</span>
+                                                    }
+                                                    @if (!string.IsNullOrWhiteSpace(d.Icerik))
+                                                    {
+                                                        <div class="small text-muted mt-1" style="white-space: pre-wrap;">@d.Icerik</div>
+                                                    }
+                                                </div>
+                                            </div>
+                                            <div class="d-flex align-items-center gap-2 flex-shrink-0 ms-auto">
+                                                <small class="text-muted">@d.OlusturmaTarihi.ToString("dd.MM.yyyy HH:mm")</small>
+                                                @if (Model.IsOversightRole)
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary btn-yardimci-edit" data-id="@d.Id">Düzenle</button>
+                                                    <form method="post" asp-page-handler="SekreteryaDeleteDuyuru" class="d-inline">
+                                                        @Html.AntiForgeryToken()
+                                                        <input type="hidden" name="id" value="@d.Id" />
+                                                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="confirmDeleteDuyuru(this)">Sil</button>
+                                                    </form>
+                                                }
+                                            </div>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+
+    <!-- 2. KOMİSYON KARARLARI VIEW (sekreterya ayrı fakülte karar panelini kullanır) -->
+    @if (!Model.IsOversightRole)
+    {
+    <div id="view-commission-decisions" class="view-section">
+        <div class="content-header">
+                <h2>@(Model.IsAtddikRole ? "Akademik Teşvik Düzenleme, Denetleme ve İtiraz Komisyon Bilgileri" : "Birim Komisyon Kararları ve Üyeler")</h2>
+            <p>Aktif komisyon üyelerini ve kesinleşmiş kararları buradan görebilirsiniz.</p>
+        </div>
+
+        <!-- Üye Kartları (Birim ve Ana Komisyon Ayrımı) -->
+        <div class="row mb-5 g-4">
+            @if (Model.KomisyonUyeleriListesi != null && Model.KomisyonUyeleriListesi.Count > 0)
+            {
+                @foreach (var uye in Model.KomisyonUyeleriListesi)
+                {
+                    <div class="col-md-4">
+                        <div class="member-card">
+                            <div class="member-avatar">
+                                <i class="bi @(Model.IsAtddikRole ? "bi-person-badge-fill" : "bi-person-circle")"></i>
+                            </div>
+                            <h5 class="fw-bold">@(uye.Kullanici?.Unvan?.UnvanAdi) @uye.Kullanici?.Ad @uye.Kullanici?.Soyad</h5>
+                            <p class="text-primary fw-bold mb-1">
+                                @(Model.IsAtddikRole 
+                                    ? (uye.UyelikTuruId == 1 ? "Ana Komisyon Başkanı" : "Ana Komisyon Üyesi") 
+                                    : uye.UyelikTuru?.TurAdi)
+                            </p>
+                        </div>
+                    </div>
+                }
+            }
+            else
+            {
+                <div class="col-12"><p class="text-muted text-center">Komisyon üye bilgileri yüklenemedi.</p></div>
+            }
+        </div>
+
+                @{
+                    bool canBaskanSevkPanel = !Model.IsAtddikRole && !Model.IsOversightRole && Model.IsKomisyonBaskani && Model.IsBirimEvrakTeslimAcik;
+                    var birimSevkBekleyenler = canBaskanSevkPanel
+                    ? Model.KomisyonKararlari.Where(x => x.DurumId == 3 && x.FormlarYuklendiMi).ToList()
+                    : new List<ATOSIS.Pages.IndexModel.KomisyonKararSatiriDto>();
+                }
+                <div class="mt-4">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                        <h5 class="mb-0">Başvurulara Ait Nihai Kararlar</h5>
+                        @if (canBaskanSevkPanel)
+                        {
+                            <button type="button" class="btn btn-primary btn-sm px-3 py-2 shadow-sm fw-bold d-inline-flex align-items-center gap-2"
+                                    data-bs-toggle="modal" data-bs-target="#bulkCompletedListModal">
+                                <i class="bi bi-collection-fill"></i>
+                                <span>Tamamlanan Başvurular · ATDDİK'e Sevk Et</span>
+                                <span class="badge bg-light text-primary rounded-pill">@birimSevkBekleyenler.Count</span>
+                            </button>
+                        }
+                    </div>
+                    <div class="row g-2 align-items-end mb-3">
+                        <div class="col-md-5">
+                            <label class="form-label small mb-0 fw-semibold">Başvuru sahibi (isim)</label>
+                            <input type="search" id="commissionDecisionsFilterName" class="form-control form-control-sm" placeholder="Ad veya soyad ara…" autocomplete="off" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small mb-0 fw-semibold">Akademik dönem</label>
+                            <select id="commissionDecisionsFilterDonem" class="form-select form-select-sm">
+                                <option value="">Dönem yazın veya seçin...</option>
+                                @foreach (var d in Model.IncomingDonemFiltreSecenekleri)
+                                {
+                                    <option value="@d.Id">@d.Ad</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <button type="button" class="btn btn-outline-secondary btn-sm w-100" id="commissionDecisionsFilterReset">Filtreyi temizle</button>
+                        </div>
+                    </div>
+            <div class="dashboard-table-container">
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover align-middle" id="commissionDecisionsTable">
+                        <thead class="table-light">
+                            <tr>
+                                        <th style="width: 5%;">#</th> <!-- Yeni sütun -->
+                                <th style="width: 10%;">Başvuru No</th>
+                                <th style="width: 20%;">Başvuru Sahibi</th>
+                                <th style="width: 20%;">Üye Kararları</th>
+                                <th style="width: 20%;">Başkan Kararı</th>
+                                <th style="width: 15%;">Son Durum</th>
+                                <th style="width: 15%; text-align:center;">İşlem</th>
+                            </tr>
+                        </thead>
+                                <tbody>
+                                    @{ int decIdx = 1; } <!-- Sayaç başlat -->
+                                    @foreach (var item in Model.KomisyonKararlari)
+                                    {
+                                        var basvuruItem = Model.BasvuruListesi.FirstOrDefault(x => x.Id == item.BasvuruId);
+                                        <tr data-donem-id="@(basvuruItem?.DonemId ?? 0)"
+                                            data-applicant-search="@(item.BasvuruSahibi?.ToLowerInvariant() ?? "")">
+
+                                            <td>@decIdx</td> <!-- Sayaç yazdır -->
+                                            <td><strong>@item.BasvuruNo</strong></td>
+                                            <td>
+                                                @item.BasvuruSahibi
+                                                @if (Model.BasvuruListesi.FirstOrDefault(x => x.Id == item.BasvuruId)?.IsRevisedReturn ?? false)
+                                                {
+                                                    <span class="badge bg-warning text-dark ms-2" style="font-size: 10px; padding: 3px 6px; border-radius: 4px;">
+                                                        <i class="bi bi-arrow-repeat me-1"></i> Revizeden Döndü
+                                                    </span>
+                                                }
+                                            </td>
+                                            <td class="small">@Html.Raw(item.UyeKararlariHtml)</td>
+                                            <td class="small">@item.BaskanKarari</td>
+                                            <td>@Html.Raw(item.Durum)</td>
+
+                                           <td class="text-center">
+    <div class="d-flex flex-column gap-2">
+        @if (Model.IsAtddikRole)
+        {
+            if (item.DurumId == 3)
+            {
+                <span class='badge bg-success p-2'><i class="bi bi-check-circle-fill me-1"></i> Onaylandı (Nihai)</span>
+            }
+            else if (item.DurumId == 4)
+            {
+                <span class='badge bg-danger p-2'><i class="bi bi-x-circle-fill me-1"></i> Reddedildi (Nihai)</span>
+            }
+            else
+            {
+                <button class="btn btn-sm btn-info text-white shadow-sm fw-bold" onclick="checkStatusAndOpenModal('@item.BasvuruId', @item.DurumId)">
+                    <i class="bi bi-pencil-square me-1"></i> Oylama / İnceleme
+                </button>
+            }
+        }
+        else
+        {
+            bool isLocked = (item.DurumId == 6) || 
+                            ((item.DurumId == 3 || item.DurumId == 4) && item.Durum.Contains("ATDDİK"));
+
+            if (isLocked)
+            {
+                <span class="badge bg-secondary opacity-75 p-2"><i class="bi bi-lock-fill"></i> Süreç Tamamlandı</span>
+            }
+            else
+            {
+                                                            if (Model.IsBirimEvrakTeslimAcik && item.DurumId == 3)
+                                                            {
+                                                                if (!item.FormlarYuklendiMi)
+                                                                {
+                                                                    <button class="btn btn-sm btn-primary shadow-sm fw-bold mb-1" onclick="openFinalizeModal('@item.BasvuruId', '@item.BasvuruNo')">
+                                                                        <i class="bi bi-check-all"></i> Başvuruyu Tamamla
+                                                                    </button>
+                                                                }
+                                                                else if (Model.IsKomisyonBaskani)
+                                                                {
+                                                                    <button class="btn btn-sm btn-primary shadow-sm fw-bold mb-1" onclick="confirmDispatchToAtddik('@item.BasvuruId', '@item.BasvuruNo')">
+                                                                        <i class="bi bi-send-check me-1"></i> ATDDİK'e Sevk Et
+                                                                    </button>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <span class="badge bg-light text-primary border border-primary-subtle py-2 px-2 mb-1">
+                                                                        <i class="bi bi-person-check me-1"></i> Başkan Onayı Bekliyor
+                                                                    </span>
+                                                                }
+                                                            }
+                <button class="btn btn-sm btn-outline-secondary fw-bold" onclick="checkStatusAndOpenModal('@item.BasvuruId', @item.DurumId)">
+                    <i class="bi bi-search"></i> @(Model.IsBirimIncelemeAcik ? "İncele / Oyla" : "Detayları Gör")
+                </button>
+            }
+        }
+    </div>
+</td>
+                                        </tr>
+                                        decIdx++; // Sayacı artır
+                                    }
+                                </tbody>
+                    </table>
+                </div>
+                        <div id="pagination-decisions" class="pagination-container"></div>
+            </div>
+        </div>
+    </div>
+    }
+
+    @if (Model.BaskaninBirimKomisyonu != null)
+    {
+        <div id="view-baskan-birim-uyeler" class="view-section">
+            <div class="content-header">
+                <h2>Birim Komisyon Üye Yönetimi</h2>
+                <p>
+                    Bu panel yalnızca <strong>birim akademik teşvik komisyonu başkanına</strong> görünür.
+                    Kendi birim komisyonunuza <strong>komisyon üyesi</strong> ekleyebilir ve çıkarabilirsiniz.
+                </p>
+            </div>
+
+            @if (TempData["BaskanBirimMesaj"] != null)
+            {
+                <div class="alert alert-info shadow-sm">@TempData["BaskanBirimMesaj"]</div>
+            }
+
+            @{
+                var bk = Model.BaskaninBirimKomisyonu;
+            }
+            <div class="card shadow-sm mb-4 border-0">
+                <div class="card-header bg-primary text-white py-3">
+                    <strong>#@bk!.Id</strong>
+                    <span class="ms-1">@(bk.KomisyonTur?.TurAdi ?? "Birim Akademik Teşvik Komisyonu")</span>
+                    @if (bk.Fakultesi != null)
+                    {
+                        <span class="ms-2 small opacity-90">— @bk.Fakultesi.FakultesiAdi</span>
+                    }
+                    @if (bk.Bolum != null)
+                    {
+                        <span class="small opacity-90"> / @bk.Bolum.BolumAdi</span>
+                    }
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive mb-3">
+                        <table class="table table-sm align-middle">
+                            <thead><tr><th>Üye</th><th>Üyelik türü</th><th></th></tr></thead>
+                            <tbody>
+                                @foreach (var ku in Model.BaskanBirimKomisyonUyeleri)
+                                {
+                                    <tr>
+                                        <td>@(ku.Kullanici?.Unvan?.UnvanAdi) @(ku.Kullanici?.Ad) @(ku.Kullanici?.Soyad)</td>
+                                        <td>@(ku.UyelikTuru?.TurAdi)</td>
+                                        <td class="text-end">
+                                            @if (ku.UyelikTuruId != 1)
+                                            {
+                                                <form method="post" asp-page-handler="BaskanBirimUyeCikar" class="d-inline">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="komisyonUyeId" value="@ku.Id" />
+                                                    <button type="submit" class="btn btn-outline-danger btn-sm">Çıkar</button>
+                                                </form>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted small">—</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                                @if (Model.BaskanBirimKomisyonUyeleri.Count == 0)
+                                {
+                                    <tr><td colspan="3" class="text-muted small">Henüz üye kaydı yok.</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+
+            
+<form method="post" asp-page-handler="BaskanBirimUyeEkle" class="border-top pt-3">
+    @Html.AntiForgeryToken()
+    <div class="row g-2 align-items-end">
+        <div class="col-md-9">
+            <label class="form-label small mb-1 fw-semibold">Komisyon üyesi olarak eklenecek öğretim üyesi</label>
+                                    <select name="kullaniciId" class="form-select form-select-sm searchable-select" required>
+                <option value="">Seçiniz…</option>
+                @foreach (var k in Model.BaskanBirimKullaniciSecimListesi)
+                {
+                    <option value="@k.Id">@k.Ad @k.Soyad (@k.Email)</option>
+                }
+            </select>
+        </div>
+        <div class="col-md-3">
+            <button type="submit" class="btn btn-primary btn-sm w-100">Üye ekle</button>
+        </div>
+    </div>
+    <div class="row mt-2">
+        <div class="col-12">
+            <p class="small text-muted mb-0">
+                Liste, fakülte@(bk.Bolum != null ? "/bölüm" : "") uyumlu ve başka komisyonda aktif görevi olmayan öğretim üyelerini gösterir; eklenenler <strong>Komisyon Üyesi</strong> olarak kaydedilir.
+            </p>
+        </div>
+    </div>
+</form>
+                </div>
+            </div>
+        </div>
+    }
+
+        <!-- 3. INCOMING APPS VIEW (GELEN BAŞVURULAR) -->
+        <div id="view-incoming-apps" class="view-section">
+            <div class="content-header">
+                <h2>Gelen Başvurular ve Değerlendirme Paneli</h2>
+                <p>Gelen başvuruları detaylıca inceleyebilir ve karara bağlayabilirsiniz.</p>
+            </div>
+            @if ((Model.IsKomisyonRole || Model.IsAtddikRole) && Model.IncomingDonemFiltreSecenekleri != null && Model.IncomingDonemFiltreSecenekleri.Count > 0)
+            {
+                <div class="row g-2 align-items-end mb-3">
+                    <div class="col-md-5">
+                        <label class="form-label small mb-0 fw-semibold">Başvuru sahibi (isim)</label>
+                        <input type="search" id="incomingAppsFilterName" class="form-control form-control-sm" placeholder="Ad veya soyad ara…" autocomplete="off" />
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small mb-0 fw-semibold">Akademik dönem</label>
+                        <select id="incomingAppsFilterDonem" class="form-select form-select-sm">
+                            <option value="">Tüm dönemler</option>
+                            @foreach (var d in Model.IncomingDonemFiltreSecenekleri)
+                            {
+                                <option value="@d.Id">@d.Ad</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <button type="button" class="btn btn-outline-secondary btn-sm w-100" id="incomingAppsFilterReset">Filtreyi temizle</button>
+                    </div>
+                </div>
+            }
+            <div class="dashboard-table-container">
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover align-middle" id="incomingAppsTable">
+                        <thead class="table-light">
+                            <tr>
+                                <th style="width: 5%;">#</th> <!-- Yeni sütun -->
+                                <th style="width: 10%;">Başvuru No</th>
+                                <th style="width: 25%;">Başvuru Sahibi</th>
+                                <th style="width: 15%;">Tarih</th>
+                                <th style="width: 15%;">Durum</th>
+                                <th style="width: 15%;">Beyan Puanı</th>
+                                <th style="width: 20%; text-align:center;">İşlem</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (Model.BasvuruListesi != null)
+                            {
+                                int rowIdx = 1; // Sayaç başlat
+                                @foreach (var item in Model.BasvuruListesi)
+                                {
+
+                                    <tr data-status="@item.DurumId" data-donem-id="@item.DonemId" data-applicant-search="@((item.BasvuruSahibi ?? "").ToLowerInvariant())">
+                                        <td>@rowIdx</td> <!-- Sayaç yazdır -->
+                                        <td>
+
+                                            <strong>@item.BasvuruNo</strong>
+                                        </td>
+                                        <td>
+                                            @item.BasvuruSahibi
+                                            @if (item.IsRevisedReturn)
+                                            {
+                                                <span class="badge bg-warning text-dark ms-2" style="font-size: 10px; padding: 4px 8px;">
+                                                    <i class="bi bi-arrow-repeat me-1"></i> Revizeden Döndü
+                                                </span>
+                                            }
+                                        </td>
+                                        <td style="white-space: pre;">@item.Tarih</td>
+                                        <td>
+                                            <span class="badge @(item.DurumId == 1 ? "bg-primary" : "badge-inceleme")">@item.Durum</span>
+                                        </td>
+                                        <td class="fw-bold text-primary">@item.BeyanPuan</td>
+                                        <td class="text-center">
+                                            <button type="button" class="btn btn-primary btn-sm px-3" onclick="checkStatusAndOpenModal('@item.Id', @item.DurumId)">
+                                                <i class="bi bi-eye me-1"></i> Detaylı İncele
+                                            </button>
+                                        </td>
+                                    </tr>
+                                    rowIdx++; // Sayacı artır
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div id="pagination-incoming" class="pagination-container"></div>
+            </div>
+        </div> 
+        <!-- 4. NEW APPLICATION VIEW (SADECE STANDART KULLANICI İÇİN) -->
+        @if (!Model.IsKomisyonRole && !Model.IsAtddikRole)
+        {
+            <div id="view-new-application" class="view-section">
+                <div class="content-header">
+                    <h2>Yeni Akademik Teşvik Başvurusu</h2>
+                    <p>Yeni dönem için başvuru dosyanızı ve puan beyanınızı buradan iletebilirsiniz.</p>
+                </div>
+                 @if (!Model.IsBasvuruAcik) 
+    {
+        <div class="alert alert-warning p-5 text-center shadow-sm border-0">
+            <i class="bi bi-calendar-x fs-1 d-block mb-3"></i>
+            <h4 class="fw-bold">Başvuru Süreci Şu An Kapalı</h4>
+            <p>Sistem şu an başvuru alımına kapalıdır. Belirlenen takvime göre başvurunuzu yapabilirsiniz.</p>
+            <div class="badge bg-dark p-2 px-3 mt-2">
+                Süreç Aralığı: @Model.AktifTakvim?.BasvuruBaslangic.ToString("dd.MM.yyyy HH:mm") - @Model.AktifTakvim?.BasvuruBitis.ToString("dd.MM.yyyy HH:mm")
+            </div>
+        </div>
+    }
+    else 
+    {
+                <!-- YÖKSİS KART -->
+<div class="card shadow-sm mb-4 border-primary">
+    <div class="card-body bg-light d-flex justify-content-between align-items-start flex-wrap gap-3">
+        <div class="flex-grow-1">
+            <h6 class="mb-1 fw-bold text-primary">
+                <i class="bi bi-cloud-download me-2"></i>YÖK Akademik Otomatik Veri Çekme
+            </h6>
+            <p class="small text-muted mb-2">
+                Ad Soyad girerek YÖK Akademik'teki faaliyetlerinizi çekebilirsiniz. İlk başarılı çekim veritabanında saklanır;
+                <strong>Yeniden güncelle</strong> ile YÖK'ten tekrar çekilir.
+            </p>
+            <div class="input-group input-group-sm" style="max-width: 520px;">
+                <input type="text" id="yoksisAdSoyadInput" class="form-control"
+                       placeholder="Ad Soyad "
+                       value="@Model.UserName" />
+                <button type="button" class="btn btn-primary" onclick="fetchYoksisData(false)">
+                    <i class="bi bi-cloud-download me-1"></i> Verileri Getir
+                </button>
+                <button type="button" class="btn btn-outline-primary" title="YÖK'ten yeniden çeker ve önbelleği günceller"
+                        onclick="fetchYoksisData(true)">
+                    <i class="bi bi-arrow-clockwise me-1"></i> Yeniden güncelle
+                </button>
+            </div>
+            <div class="form-text mt-1">
+                <i class="bi bi-info-circle me-1"></i>
+                Giresun Üniversitesi personeline ait YÖK Akademik profili aranır.
+            </div>
+        </div>
+    </div>
+</div>
+
+                <div id="yoksisArea" style="display:none;" class="mb-4 animate__animated animate__fadeIn">
+                    <div class="table-responsive shadow-sm rounded border">
+                        <table class="table table-hover table-sm mb-0 bg-white">
+                            <thead class="table-dark">
+                                <tr>
+                                    <th>Tür</th>
+                                    <th>Faaliyet Adı</th>
+                                    <th>Yıl</th>
+                                    <th>Puan</th>
+                                    <th class="text-center">İşlem</th>
+                                </tr>
+                            </thead>
+                            <tbody id="yoksisTableBody">
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="card shadow-sm">
+                    <div class="card-body p-4">
+                        @if (!string.IsNullOrEmpty(Model.HataMesaji))
+                        {
+                            <div class="alert alert-danger mb-4">@Model.HataMesaji</div>
+                        }
+                        <form method="post" asp-page-handler="CreateApplication" enctype="multipart/form-data">
+                            <div class="row mb-4">
+                                <div class="col-md-6">
+                                    <label class="form-label fw-bold">Akademik Dönem</label>
+                                   <input type="text" class="form-control bg-light" value="@(Model.AktifDonem?.DonemAdi ?? "Dönem Seçilmedi")" disabled readonly>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label fw-bold">Başvuru Sahibi</label>
+                                    <input type="text" class="form-control bg-light" value="@Model.UserName (@Model.UserUnvan)" disabled readonly>
+                                </div>
+                            </div>
+
+                            <div class="mb-4">
+                                <label class="form-label fw-bold">Beyan Edilen Puan</label>
+                                <input type="number" step="0.01" class="form-control" name="beyanPuan" placeholder="Örn: 45.50" required>
+                                <div class="form-text">Hesaplama aracını kullanarak elde ettiğiniz toplam puanı giriniz.</div>
+                            </div>
+
+                            <hr class="my-4">
+
+                            <div class="mb-4">
+                                <label class="form-label fw-bold">Başvuru Dosyaları / Kanıtlar *</label>
+                                <input type="file" class="form-control" name="yuklenenDosyalar" accept=".pdf, .jpg, .jpeg, .png" multiple required>
+                                <div class="form-text">Kanıtlar için PDF, JPG veya PNG dosyalarına izin verilmektedir. CTRL tuşuna basarak birden fazla dosya seçebilirsiniz.</div>
+                            </div>
+
+                            <div class="mb-4">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <label class="form-label fw-bold mb-0">
+                                            Aydınlatma Metni (İmzalı ve Taratılmış) *
+                                        </label>
+                                    <a href="https://akademiktesvik.giresun.edu.tr/Files/ckFiles/akademiktesvik-giresun-edu-tr/Formlar/Belgeler/AydinlatmaMetni.pdf"
+                                       target="_blank" class="btn btn-outline-secondary btn-sm">
+                                        <i class="bi bi-download me-1"></i> Formu İndir (PDF)
+                                    </a>
+                                </div>
+                                <input type="file" class="form-control" name="aydinlatmaMetni" accept=".pdf" required>
+                                <div class="form-text">Lütfen yukarıdaki formu indirip imzaladıktan sonra <strong>PDF</strong> olarak yükleyiniz.</div>
+                            </div>
+
+                            <div class="mb-4">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <label class="form-label fw-bold mb-0">Akademik Teşvik Başvuru Beyan Formu (İmzalı ve Taratılmış) *</label>
+                                    <a href="https://akademiktesvik.giresun.edu.tr/Files/ckFiles/akademiktesvik-giresun-edu-tr/Formlar/Belgeler/AkademikTesvikOdenegiBasvuruBeyanFormu.docx"
+                                       target="_blank" class="btn btn-outline-secondary btn-sm">
+                                        <i class="bi bi-download me-1"></i> Formu İndir (DOCX)
+                                    </a>
+                                </div>
+                                <input type="file" class="form-control" name="beyanFormu" accept=".pdf" required>
+                                <div class="form-text">Lütfen yukarıdaki formu doldurup imzaladıktan sonra <strong>PDF</strong> olarak yükleyiniz.</div>
+                            </div>
+
+                                <div class="mb-4 p-3 border rounded bg-light">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" name="beyanOnay" id="beyanOnay" value="true" required>
+                                        <label class="form-check-label fw-bold" for="beyanOnay" style="font-size: 0.9rem;">
+                                            Yönetmelikte belirtilen şartları okudum. Sisteme yüklediğim tüm belgelerin aslına uygun olduğunu,
+                                            beyan ettiğim bilgilerin doğruluğunu ve yanlış beyan durumunda oluşacak hukuki sorumluluğu
+                                            kabul ediyorum. *
+                                        </label>
+                                    </div>
+                                </div>
+                            <div class="d-flex justify-content-end gap-2 mt-5 border-top pt-4">
+                                <button type="button" class="btn btn-outline-secondary px-4" onclick="showView('dashboard')">İptal</button>
+                                <button type="submit" class="btn btn-primary px-5" style="background-color: #1e3c72; border-color: #1e3c72;">Başvuruyu Gönder</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            }
+            </div>
+        }
+
+        <!-- 5. CALCULATOR VIEW  -->
+        <div id="view-calculator" class="view-section">
+            <div class="content-header">
+                <h2>Akademik Teşvik Puanı Hesaplama Motoru</h2>
+                <p>Faaliyet bilgilerinizi girerek akademik teşvik puanınızı hesaplayabilirsiniz.</p>
+            </div>
+            <div class="calculator-card">
+                <div class="calculator-title">Puan Hesaplama</div>
+                <div class="info-box">
+                    <strong>Formül:</strong> Faaliyet Puanı = (Temel Puan) × (Kategori Katsayısı) × (Katkı Oranı)
+                </div>
+                <form id="calculatorForm">
+                    @Html.AntiForgeryToken()
+                   <div class="row">
+    <div class="col-md-6">
+        <label class="form-label">Unvan</label>
+        <select class="form-select searchable-select" id="title" required>
+            <!-- Değer boş bırakıldı, Placeholder site.js'den gelecek -->
+            <option value=""></option> 
+            @foreach (var unvan in Model.Unvanlar)
+            {
+                <option value="@unvan.Id">@unvan.UnvanAdi</option>
+            }
+        </select>
+    </div>
+    <div class="col-md-6">
+        <label class="form-label">Alan</label>
+        <select class="form-select searchable-select" id="field" required>
+            <!-- Değer boş bırakıldı, Placeholder site.js'den gelecek -->
+            <option value=""></option>
+            @foreach (var alan in Model.Alanlar)
+            {
+                <option value="@alan.Id">@alan.FakultesiAdi</option>
+            }
+        </select>
+    </div>
+</div>
+                    <div class="row mt-3" id="activitySection" style="display:none;">
+                        <div class="col-md-6">
+                            <label class="form-label">Faaliyet Türü</label>
+                            <select class="form-select" id="activityType" required>
+                                <option value="">Seçiniz...</option>
+                                <option value="proje">Proje</option>
+                                <option value="arastirma">Araştırma</option>
+                                <option value="yayin">Yayın</option>
+                                <option value="tasarim">Tasarım</option>
+                                <option value="sergi">Sergi</option>
+                                <option value="patent">Patent</option>
+                                <option value="atif">Atıf</option>
+                                <option value="teblig">Tebliğ</option>
+                                <option value="odul">Ödül</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row mt-3" id="yayinAltSection" style="display:none;">
+                        <div class="col-md-6">
+                            <label class="form-label">Yayın Alt Türü</label>
+                            <select id="yayinSubType" class="form-select">
+                                <option value="">Seçiniz...</option>
+                                <option value="kitap">Kitap / Kitap Bölümü</option>
+                                <option value="makale">Makale</option>
+                                <option value="dergi_editorlugu">Dergi Editörlüğü</option>
+                                <option value="ses_goruntu">Ses / Görüntü Kaydı</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div id="dynamicParams" class="mt-3"></div>
+
+                    <input type="hidden" id="basePoint" value="@ViewData["BasePoint"] ?? 0" />
+                    <input type="hidden" id="categoryCoefficient" value="@ViewData["CategoryCoefficient"] ?? 1" />
+                    <input type="hidden" id="contributionRate" value="@ViewData["ContributionRate"] ?? 100" />
+
+                    <div class="mt-3">
+                        <div id="calcStatusBadge" class="badge fs-6 shadow-sm d-none">-</div>
+                    </div>
+
+                    <div class="result-box mt-3" id="resultBox" style="display:none;">
+                        <div class="result-title">Hesaplanan Faaliyet Puanı:</div>
+                        <div class="result-value" id="resultValue">0</div>
+                        <div class="result-details" id="resultDetails"></div>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- 6. USER APPLICATIONS VIEW (STANDART KULLANICI İÇİN) -->
+        <div id="view-user-applications" class="view-section">
+            <div class="content-header">
+                <h2 style="color: #1e3c72; font-weight: bold;">Başvurularım</h2>
+                <p class="text-muted">Akademik teşvik başvurularınızı ve durumlarını buradan detaylı görebilirsiniz.</p>
+            </div>
+
+            <div class="card shadow-sm border-0 rounded-3 p-3">
+                <div class="table-responsive">
+                    <table class="table align-middle" id="userAppsTable" style="border-collapse: separate; border-spacing: 0 10px;">
+                        <thead class="text-dark">
+                            <tr style="border-bottom: 2px solid #eee;">
+                                <th class="ps-3" style="width: 5%;">#</th> <!-- Yeni sütun -->
+                                <th class="ps-3">Başvuru No</th>
+                                <th>Dönem</th>
+                                <th>Tarih</th>
+                                <th>Durum</th>
+                                <th class="text-center">İşlem</th>
+                            </tr>
+                        </thead>
+                        <tbody style="border-top: none;">
+                            @{
+                                int usrIdx = 1;
+                            }
+                            <!-- Sayaç başlat -->
+                            @foreach (var item in Model.BasvuruListesi)
+                            {
+                                <tr data-status="@item.DurumId" style="background: white;">
+                                    <td class="ps-3">@usrIdx</td> <!-- Sayaç yazdır -->
+                                    <td class="ps-3"><strong>@item.BasvuruNo</strong></td>
+                                    <td class="text-secondary" style="font-size: 14px;">@item.Donem</td>
+                                    <td class="text-secondary" style="font-size: 14px;">@item.Tarih</td>
+                                    <td>
+                                        @{
+                                            string badgeClass = item.DurumId switch
+                                            {
+                                                 3 => "bg-success",           
+                                                 6 => "bg-info text-dark",    
+                                                 4 => "bg-danger",            
+                                                 5 => "bg-warning text-dark", 
+                                                 7 => "bg-dark",              
+                                                 _ => "bg-primary"            
+                                            };
+                                        }
+                                        <span class="badge @badgeClass p-2 px-3 rounded-pill" style="font-size: 12px; font-weight: 500; min-width: 100px;">
+                                            @item.Durum
+                                        </span>
+                                    </td>
+                                    <td class="text-center">
+                                        <div class="d-flex flex-column align-items-center gap-2">
+                                            <button class="btn btn-white border shadow-sm fw-bold px-3 w-100 d-inline-flex align-items-center justify-content-center"
+                                                    onclick="openUserModal('@item.Id')"
+                                                    style="font-size: 13px; color: #333; border-radius: 6px; max-width: 120px;">
+                                                <i class="bi bi-eye me-2"></i> Görüntüle
+                                            </button>
+
+                                            @{
+                                                bool nihaiKararVerildi = (item.DurumId == 4) ||
+                                                                        (item.DurumId == 3 && item.SonKararAciklama != null && item.SonKararAciklama.Contains("(ATDDİK)"));
+                                            }
+
+                                            @if (Model.IsItirazAcik && nihaiKararVerildi && item.DurumId != 7)
+                                            {
+                                                <button class="btn shadow-sm fw-bold px-3 w-100 d-inline-flex align-items-center justify-content-center"
+        onclick="openObjectionModal('@item.Id', '@item.BasvuruNo')"
+        style="font-size: 11px; border-radius: 6px; max-width: 120px; background-color: #fd7e14; border-color: #fd7e14; color: white;">
+    <i class="bi bi-shield-exclamation me-2"></i> İTİRAZ ET
+</button>
+                                            }
+
+                                        </div>
+                                    </td>
+                                </tr>
+                                usrIdx++; // Sayacı artır
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div id="pagination-user" class="pagination-container"></div>
+            </div>
+        </div>
+
+        <!-- SÜPER KULLANICI PANELİ BAŞLANGIÇ -->
+        <div id="view-system-dev" class="view-section">
+            <div class="content-header d-flex justify-content-between align-items-center">
+                <div>
+                    <h2 class="text-warning fw-bold"><i class="bi bi-terminal-fill me-2"></i>Süper Kullanıcı Paneli</h2>
+                    <p>Sistem hatalarını izleyin ve kullanıcı deneyimini simüle edin.</p>
+                </div>
+                <div class="badge bg-dark p-2">Geliştirici Modu</div>
+            </div>
+
+            <div class="card shadow-sm border-0 mb-4 bg-light border-start border-warning border-4">
+                <div class="card-body">
+                    <h6 class="fw-bold mb-3"><i class="bi bi-incognito me-2"></i>Kullanıcı Simülasyonu (Impersonation)</h6>
+                    <div class="row g-2">
+                        <div class="col-md-9">
+                            <select id="superUserImpersonateSelect" class="form-select searchable-select">
+                                <option value="">Sorun yaşayan kullanıcıyı seçin...</option>
+                                @foreach (var u in Model.SekreteryaKullaniciListesi)
+                                {
+                                    <option value="@u.Id">@u.AdSoyad (@u.Unvan - @u.Fakulte)</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <button type="button" class="btn btn-warning w-100 fw-bold" onclick="startImpersonation()">Oturumu Aç</button>
+                        </div>
+                    </div>
+                    <div class="form-text mt-2 text-muted small">
+                        <i class="bi bi-info-circle me-1"></i> Bu işlem sonucunda seçilen kullanıcının paneline geçiş yapacaksınız. Kendi hesabınıza dönmek için çıkış yapıp tekrar girmeniz gerekir.
+                    </div>
+                </div>
+            </div>
+
+            <div class="dashboard-table-container">
+                <h6 class="fw-bold mb-3 text-danger"><i class="bi bi-bug me-2"></i>Sistem Hata Logları (Son 100)</h6>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle" style="font-size: 12px;">
+                        <thead class="table-dark">
+                            <tr>
+                                <th>Tarih</th>
+                                <th>Kullanıcı</th>
+                                <th>Mesaj</th>
+                                <th class="text-center">StackTrace</th>
+                                <th>IP</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (Model.SystemLogs == null || Model.SystemLogs.Count == 0)
+                            {
+                                <tr><td colspan="5" class="text-center py-4 text-muted">Kayıtlı sistem hatası bulunamadı.</td></tr>
+                            }
+                            else
+                            {
+                                @foreach (var log in Model.SystemLogs)
+                                {
+                                    <tr>
+                                        <td class="text-nowrap">@log.Timestamp.ToString("dd.MM.yyyy HH:mm")</td>
+                                        <td><span class="badge bg-secondary">ID: @log.UserId</span></td>
+                                        <td class="text-danger fw-semibold">@log.Message</td>
+                                        <td class="text-center">
+                                            <button class="btn btn-xs btn-outline-info py-0"
+                                                    style="font-size: 10px;"
+                                                    data-trace="@log.StackTrace"
+                                                    onclick="viewLogTrace(this)">
+                                                İncele
+                                            </button>
+                                        </td>
+                                        <td class="text-muted small">@log.IpAddress</td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <!-- SÜPER KULLANICI PANELİ BİTİŞ -->
+
+        @if (Model.IsOversightRole)
+        {
+            <div id="view-all-users" class="view-section">
+                <div class="content-header">
+                    <h2>Tüm Kullanıcılar</h2>
+                    <p>Sistemdeki kullanıcıların iletişim, birim ve rol bilgileri.@(Model.IsAdminRole ? " Sekreterya rolünü aşağıdaki panelden yönetirsiniz." : "")</p>
+                </div>
+                @if (Model.IsAdminRole)
+                {
+                    var atanmisSekreteryalar = Model.SekreteryaKullaniciListesi.Where(x => x.SekreteryaRoluVar).OrderBy(x => x.AdSoyad).ToList();
+                    <div class="card border-primary-subtle shadow-sm mb-4">
+                        <div class="card-header bg-primary text-white py-2 fw-semibold">
+                            <i class="bi bi-person-badge me-1"></i> Sekreterya
+                        </div>
+                        <div class="card-body">
+                            <div class="mb-3">
+                                <div class="small text-muted mb-2">Atanan kullanıcılar</div>
+                                <div class="d-flex flex-wrap gap-2 align-items-center">
+                                    @if (atanmisSekreteryalar.Count == 0)
+                                    {
+                                        <span class="text-muted small">Henüz sekreterya atanmamış.</span>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var s in atanmisSekreteryalar)
+                                        {
+                                            <div class="d-inline-flex align-items-center gap-2 border rounded px-2 py-1 bg-light">
+                                                <span class="small fw-medium">@s.AdSoyad</span>
+                                                <form method="post" asp-page-handler="AdminRemoveSekreteryaRol" class="d-inline m-0" onsubmit="return confirm('Sekreterya rolünü kaldırmak istediğinize emin misiniz?');">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="kullaniciId" value="@s.Id" />
+                                                    <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-1" title="Kaldır">Kaldır</button>
+                                                </form>
+                                            </div>
+                                        }
+                                    }
+                                </div>
+                            </div>
+                            <form method="post" asp-page-handler="AdminAssignSekreteryaRol" class="row g-2 align-items-end">
+                                @Html.AntiForgeryToken()
+                                <div class="col-md-8 col-lg-6">
+                                    <label class="form-label small fw-semibold mb-1" for="adminSekreteryaKullaniciSelect">Yeni sekreterya ekle</label>
+                                    <select name="kullaniciId" class="form-select form-select-sm searchable-select" required>
+                                        <option value="">Kullanıcı seçin…</option>
+                                        @foreach (var k in Model.AdminSekreteryaEklenebilirKullanicilar)
+                                        {
+                                            <option value="@k.Id">@k.Ad @k.Soyad</option>
+                                        }
+                                    </select>
+                                </div>
+                                <div class="col-auto">
+                                    <button type="submit" class="btn btn-sm btn-success" @(Model.AdminSekreteryaEklenebilirKullanicilar.Count == 0 ? "disabled" : null)>Ekle</button>
+                                </div>
+                            </form>
+                            @if (Model.AdminSekreteryaEklenebilirKullanicilar.Count == 0)
+                            {
+                                <p class="small text-muted mb-0 mt-2">Eklenebilecek aktif kullanıcı kalmadı (atanmamış sekreterya yoksa tüm aktifler zaten bu rolde).</p>
+                            }
+                        </div>
+                    </div>
+                }
+                <div class="row g-2 align-items-end mb-3">
+                    <div class="col-md-4">
+                        <label class="form-label small mb-0 fw-semibold">İsim ara</label>
+                        <input type="search" id="sekreteryaUsersFilterName" class="form-control form-control-sm" placeholder="Ad veya soyad ara…" autocomplete="off" />
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small mb-0 fw-semibold">Kullanıcı tipi</label>
+                        <select id="sekreteryaUsersFilterTip" class="form-select form-select-sm">
+                            <option value="">Tümü</option>
+                            <option value="basvuran">Başvuranlar</option>
+                            <option value="normal">Normal Kullanıcılar</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <button type="button" class="btn btn-outline-secondary btn-sm w-100" id="sekreteryaUsersFilterReset">Filtreyi temizle</button>
+                    </div>
+                </div>
+                <div class="dashboard-table-container">
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-hover table-sm align-middle" id="sekreteryaUsersTable">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Ad Soyad</th>
+                                    <th>E-posta</th>
+                                    <th>Unvan</th>
+                                    <th>Fakülte</th>
+                                    <th>Bölüm</th>
+                                    <th>Roller</th>
+                                    <th>Aktif</th>
+                                    <th class="text-center" style="width:120px;">Başvurular</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var u in Model.SekreteryaKullaniciListesi)
+                                {
+                                    <tr data-basvuran="@(u.BasvuruYapmisMi ? "1" : "0")">
+                                        <td>@u.AdSoyad</td>
+                                        <td class="small">@u.Email</td>
+                                        <td>@u.Unvan</td>
+                                        <td>@u.Fakulte</td>
+                                        <td>@u.Bolum</td>
+                                        <td class="small">@(string.IsNullOrEmpty(u.RollerMetni) ? "—" : u.RollerMetni)</td>
+                                        <td>@(u.Aktif ? "Evet" : "Hayır")</td>
+                                        <td class="text-center">
+                                            <button type="button" class="btn btn-sm btn-outline-primary" onclick="openSekreteryaUserHistory(@u.Id)">
+                                                <i class="bi bi-clock-history"></i> Geçmiş
+                                            </button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+
+            <div id="view-secretariat-commissions" class="view-section">
+                <div class="content-header">
+                    <h2>Komisyon atamaları</h2>
+                    <p>Önce fakülte seçin; yalnızca o fakülteye ait komisyon kartları listelenir.</p>
+                </div>
+                @{
+                    var sekreteryaFakulteList = Model.SekreteryaKomisyonlari
+                        .Where(k => k.Fakultesi != null && k.FakulteId.HasValue)
+                        .GroupBy(k => k.FakulteId!.Value)
+                        .Select(g => new { Id = g.Key, Ad = g.First().Fakultesi!.FakultesiAdi })
+                        .OrderBy(x => x.Ad)
+                        .ToList();
+                }
+                <div class="mb-4" style="max-width: 28rem;">
+                    <label class="form-label small fw-semibold mb-1">Fakülte</label>
+                    <select id="sekreteryaKomisyonFakulteFilter" class="form-select searchable-select">
+                        <option value="">Fakülte seçiniz…</option>
+                        @foreach (var f in sekreteryaFakulteList)
+                        {
+                            <option value="@f.Id">@f.Ad</option>
+                        }
+                    </select>
+                    <p class="small text-muted mt-2 mb-0">Yukarıdan fakülte seçtiğinizde yalnızca o fakültenin komisyon kartları gösterilir.</p>
+                </div>
+                @foreach (var kom in Model.SekreteryaKomisyonlari)
+                {
+                    var uyeler = Model.SekreteryaKomisyonUyeleri.Where(x => x.KomisyonId == kom.Id).ToList();
+                    var atddikKomisyonuMu = Model.AtddikKomisyonIdSet.Contains(kom.Id);
+                    <div class="card shadow-sm mb-4 border-0 sekreterya-komisyon-card" data-fakulte-id="@(kom.FakulteId ?? 0)" style="display:none;">
+                        <div class="card-header bg-primary text-white py-3">
+                            <strong>#@kom.Id</strong>
+                            @if (atddikKomisyonuMu)
+                            {
+                                <span class="ms-1">@(kom.KomisyonTur?.TurAdi ?? "Akademik Teşvik Düzenleme, Denetleme ve İtiraz Komisyonu")</span>
+                            }
+                            else
+                            {
+                                <span class="ms-1">@(kom.KomisyonTur?.TurAdi ?? "Birim Akademik Teşvik Komisyonu")</span>
+                            }
+                            @if (kom.Fakultesi != null)
+                            {
+                                <span class="ms-2 small opacity-90">— @kom.Fakultesi.FakultesiAdi</span>
+                            }
+                            @if (kom.Bolum != null)
+                            {
+                                <span class="small opacity-90"> / @kom.Bolum.BolumAdi</span>
+                            }
+                        </div>
+                        <div class="card-body">
+                            <div class="table-responsive mb-3">
+                                <table class="table table-sm align-middle">
+                                    <thead><tr><th>Üye</th><th>Üyelik türü</th><th></th></tr></thead>
+                                    <tbody>
+                                        @foreach (var ku in uyeler)
+                                        {
+                                            <tr>
+                                                <td>@(ku.Kullanici?.Unvan?.UnvanAdi) @(ku.Kullanici?.Ad) @(ku.Kullanici?.Soyad)</td>
+                                                <td>@(ku.UyelikTuru?.TurAdi)</td>
+                                                <td class="text-end">
+                                                    <form method="post" asp-page-handler="SekreteryaRemoveKomisyonUye" class="d-inline">
+                                                        @Html.AntiForgeryToken()
+                                                        <input type="hidden" name="komisyonUyeId" value="@ku.Id" />
+                                                        <button type="submit" class="btn btn-outline-danger btn-sm">Çıkar</button>
+                                                    </form>
+                                                </td>
+                                            </tr>
+                                        }
+                                        @if (uyeler.Count == 0)
+                                        {
+                                            <tr><td colspan="3" class="text-muted small">Henüz üye yok.</td></tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                            <form method="post" asp-page-handler="SekreteryaAddKomisyonUye" class="row g-2 align-items-end border-top pt-3">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="komisyonId" value="@kom.Id" />
+                                <div class="col-md-5">
+                                    <label class="form-label small mb-0">Kullanıcı</label>
+                                    <select name="kullaniciId" class="form-select searchable-select" required>
+                                        <option value="">Seçiniz…</option>
+                                        @foreach (var k in Model.SekreteryaKullaniciSecimListesi)
+                                        {
+                                            <option value="@k.Id">@k.Ad @k.Soyad (@k.Email)</option>
+                                        }
+                                    </select>
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label small mb-0">Üyelik türü</label>
+                                    <select name="uyelikTuruId" class="form-select form-select-sm" required>
+                                        @foreach (var t in Model.KomisyonUyelikTurleriListesi)
+                                        {
+                                            <option value="@t.Id">@t.TurAdi</option>
+                                        }
+                                    </select>
+                                </div>
+                                <div class="col-md-3">
+                                    <button type="submit" class="btn btn-primary btn-sm w-100">Üye ekle</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <div id="view-secretariat-commission-decisions" class="view-section">
+                <div class="content-header">
+                    <h2>Komisyon kararları</h2>
+                    <p>Fakülte ve komisyon türünü seçtikten sonra <strong>Listele</strong> ile tabloyu doldurun.</p>
+                </div>
+                @if (Model.SekreteryaFakulteKararOzetleri == null || Model.SekreteryaFakulteKararOzetleri.Count == 0)
+                {
+                    <div class="alert alert-secondary">Komisyon kaydı olan fakülte bulunamadı.</div>
+                }
+                else
+                {
+                    <div class="row g-3 mb-4 align-items-end">
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold mb-1">Fakülte</label>
+                            <select id="sekreteryaKararFakulteSel" class="form-select">
+                                <option value="">Fakülte seçiniz…</option>
+                                @foreach (var fx in Model.SekreteryaFakulteKararOzetleri)
+                                {
+                                    <option value="@fx.FakulteId" data-has-birim="@(fx.HasBirimKomisyon ? "1" : "0")" data-has-atddik="@(fx.HasAtddikKomisyon ? "1" : "0")">@fx.FakulteAdi</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold mb-1">Komisyon türü</label>
+                            <select id="sekreteryaKararTurSel" class="form-select" disabled>
+                                <option value="">Önce fakülte seçin</option>
+                                <option value="birim">Birim komisyonu</option>
+                                <option value="atddik">ATDDİK</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <button type="button" class="btn btn-primary w-100" id="sekreteryaKararListeleBtn" disabled>
+                                <i class="bi bi-table me-1"></i> Listele
+                            </button>
+                        </div>
+                    </div>
+                }
+                <div id="sekreteryaFacultyKararPanel" class="dashboard-table-container" style="display:none;">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                        <h5 class="mb-0" id="sekreteryaFacultyKararBaslik">—</h5>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('sekreteryaFacultyKararPanel').style.display='none'">Gizle</button>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-sm align-middle">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Başvuru</th>
+                                    <th>Başvuru sahibi</th>
+                                    <th>Dönem</th>
+                                    <th>Üye kararları</th>
+                                    <th>Başkan</th>
+                                    <th>Son durum</th>
+                                    <th>Beyan</th>
+                                    <th>Onay puanı</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sekreteryaFacultyKararTbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+<!-- Main Content İçine Takvim Paneli -->
+<div id="view-process-calendar" class="view-section">
+    <div class="content-header">
+        
+        <div class="card shadow-sm mb-4 border-0">
+            <div id="periodToggleHeader" class="card-header bg-atos-blue text-white py-2 d-flex justify-content-between align-items-center" 
+                 style="cursor: pointer; user-select: none;">
+                
+                <div class="d-flex align-items-center">
+                    <i id="periodChevron" class="bi bi-chevron-down me-2 transition-icon"></i> 
+                    <span class="small fw-bold">DÖNEM LİSTESİ VE DURUM YÖNETİMİ (Görmek için tıklayınız)</span>
+                </div>
+
+                <button type="button" class="btn btn-primary btn-sm shadow-sm border-light" 
+                        data-bs-toggle="modal" 
+                        data-bs-target="#newPeriodModal" 
+                        onclick="event.stopPropagation();">
+                    <i class="bi bi-plus-circle me-1"></i> Yeni Dönem Ekle
+                </button>
+            </div>
+
+            <div id="periodTableCollapse" class="collapse">
+                <div class="card-body p-0 border-top">
+                    <table class="table table-sm table-hover mb-0 align-middle" style="font-size:13px;">
+                        <thead class="table-light">
+                            <tr>
+                                <th style="padding-left: 15px; width: 60%;">Dönem Adı</th>
+                                <th style="width: 20%;">Durum</th>
+                                <th class="text-end" style="padding-right: 15px; width: 20%;">İşlemler</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var d in Model.TumDonemler)
+                            {
+                                <tr>
+                                    <td style="padding-left: 15px;">
+                                        <form method="post" asp-page-handler="UpdateDonemInfo" class="d-flex gap-1">
+                                            <input type="hidden" name="id" value="@d.Id" />
+                                            <input type="text" name="yeniAd" class="form-control form-control-sm" value="@d.DonemAdi" />
+                                            <button type="submit" class="btn btn-link btn-sm p-0" title="Kaydet">
+                                                <i class="bi bi-check-lg text-success fs-5"></i>
+                                            </button>
+                                        </form>
+                                    </td>
+                                    <td>
+                                        @if (d.AktifMi) { <span class="badge bg-success">AKTİF</span> }
+                                        else { <span class="badge bg-secondary">PASİF</span> }
+                                    </td>
+                                    <td class="text-end" style="padding-right: 15px;">
+                                        @if (!d.AktifMi) {
+                                            <form method="post" asp-page-handler="SetDonemActive" class="d-inline">
+                                                <input type="hidden" name="id" value="@d.Id" />
+                                                <button type="submit" class="btn btn-outline-success btn-sm py-0">Aktif Yap</button>
+                                            </form>
+                                        }
+                                        <form method="post" asp-page-handler="DeleteDonem" class="d-inline" onsubmit="return confirm('Silmek istediğinize emin misiniz?')">
+                                            <input type="hidden" name="id" value="@d.Id" />
+                                            <button type="submit" class="btn btn-outline-danger btn-sm py-0"><i class="bi bi-trash"></i></button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        @if (Model.AktifTakvim == null)
+        {
+            <div class="alert alert-warning">Seçilen döneme ait bir takvim kaydı bulunamadı. Lütfen yeni bir dönem oluşturun.</div>
+        }
+        
+        <h2 class="mt-4"><i class="bi bi-calendar-event text-primary me-2"></i>Akademik Teşvik Süreç Takvimi Yönetimi</h2>
+        <p>Sistemin hangi tarihlerde hangi işlemlere izin vereceğini (Başvuru, İnceleme, İtiraz vb.) buradan belirleyin.</p>
+  
+</div>
+
+<script>
+                    document.addEventListener('DOMContentLoaded', function () {
+                         var header = document.getElementById('periodToggleHeader');
+                         var content = document.getElementById('periodTableCollapse');
+                         var chevron = document.getElementById('periodChevron');
+                         if (!header || !content || !chevron) return;
+
+                         // Bootstrap'in collapse nesnesini manuel oluşturuyoruz
+                         var bsCollapse = new bootstrap.Collapse(content, { toggle: false });
+
+        header.addEventListener('click', function (e) {
+            // Eğer tıklanan yer butonun kendisiyse işlem yapma (Modal açılsın)
+            if (e.target.closest('button')) return;
+
+            // Manuel Toggle (Aç/Kapat)
+            if (content.classList.contains('show')) {
+                bsCollapse.hide();
+                chevron.style.transform = 'rotate(0deg)';
+            } else {
+                bsCollapse.show();
+                chevron.style.transform = 'rotate(180deg)';
+            }
+        });
+    });
+</script>
+
+<style>
+    .transition-icon {
+        transition: transform 0.3s ease;
+    }
+</style>
+                @if (TempData["SekreteryaMesaj"] != null)
+                {
+                    <div class="alert alert-success alert-dismissible fade show shadow-sm border-0 mb-4" role="alert">
+                    <i class="bi bi-check-circle-fill me-2"></i> @TempData["SekreteryaMesaj"]
+                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                    </div>
+                }
+
+                <div class="card shadow-sm border-0 rounded-3 overflow-hidden">
+                    <div class="card-header bg-atos-blue text-white py-3">
+                        <h5 class="mb-0 small fw-bold text-uppercase"><i class="bi bi-clock-history me-2"></i>Aktif Dönem Süreç Takvimi Ayarları</h5>
+                    </div>
+                    <form method="post" asp-page-handler="UpdateTakvim">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="takvim.Id" value="@Model.AktifTakvim?.Id" />
+                        <input type="hidden" name="takvim.DonemId" value="@Model.SelectedTakvimDonemId" />
+                        <div class="card-body p-4 bg-light">
+                            <div class="row g-4">
+
+                                <div class="col-md-6">
+                                    <div class="p-3 bg-white rounded border shadow-sm h-100">
+                                        <label class="form-label fw-bold text-primary"><i class="bi bi-1-circle me-1"></i> Öğretim Elemanı Başvuru Aralığı</label>
+                                        <div class="input-group input-group-sm">
+                                            <span class="input-group-text bg-light">Başlangıç</span>
+                                            <input type="datetime-local" name="takvim.BasvuruBaslangic" class="form-control" value="@Model.AktifTakvim?.BasvuruBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            <span class="input-group-text bg-light">Bitiş</span>
+                                            <input type="datetime-local" name="takvim.BasvuruBitis" class="form-control" value="@Model.AktifTakvim?.BasvuruBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                        </div>
+                                        <div class="form-text small text-muted mt-2">Personelin sisteme giriş yapıp dosya yükleyebileceği tarih aralığı.</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <div class="p-3 bg-white rounded border shadow-sm h-100">
+                                        <label class="form-label fw-bold text-primary"><i class="bi bi-2-circle me-1"></i> Birim Komisyonu İnceleme Aralığı</label>
+                                        <div class="input-group input-group-sm">
+                                            <span class="input-group-text bg-light">Başlangıç</span>
+                                            <input type="datetime-local" name="takvim.BirimIncelemeBaslangic" class="form-control" value="@Model.AktifTakvim?.BirimIncelemeBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            <span class="input-group-text bg-light">Bitiş</span>
+                                            <input type="datetime-local" name="takvim.BirimIncelemeBitis" class="form-control" value="@Model.AktifTakvim?.BirimIncelemeBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                        </div>
+                                        <div class="form-text small text-muted mt-2">Birimlerin (Fakülte/Bölüm) puan onay/red/revize verebileceği aralık.</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <div class="p-3 bg-white rounded border shadow-sm h-100">
+                                        <label class="form-label fw-bold text-danger"><i class="bi bi-3-circle me-1"></i> Birim Evrak Teslim Aralığı</label>
+                                        <div class="input-group input-group-sm">
+                                            <span class="input-group-text bg-light">Başlangıç</span>
+                                            <input type="datetime-local" name="takvim.BirimEvrakTeslimBaslangic" class="form-control" value="@Model.AktifTakvim?.BirimEvrakTeslimBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            <span class="input-group-text bg-light">Bitiş</span>
+                                            <input type="datetime-local" name="takvim.BirimEvrakTeslimBitis" class="form-control" value="@Model.AktifTakvim?.BirimEvrakTeslimBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                        </div>
+                                        <div class="form-text small text-muted mt-2">Birimlerin imzalı tutanakları ve puan tablolarını sisteme yükleyeceği aralık.</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <div class="p-3 bg-white rounded border shadow-sm h-100">
+                                        <label class="form-label fw-bold text-dark"><i class="bi bi-4-circle me-1"></i> ATDDİK İlk İnceleme Aralığı</label>
+                                        <div class="input-group input-group-sm">
+                                            <span class="input-group-text bg-light">Başlangıç</span>
+                                            <input type="datetime-local" name="takvim.AtddikIlkIncelemeBaslangic" class="form-control" value="@Model.AktifTakvim?.AtddikIlkIncelemeBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            <span class="input-group-text bg-light">Bitiş</span>
+                                            <input type="datetime-local" name="takvim.AtddikIlkIncelemeBitis" class="form-control" value="@Model.AktifTakvim?.AtddikIlkIncelemeBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                        </div>
+                                        <div class="form-text small text-muted mt-2">Üst komisyonun birimlerden gelen dosyaları denetlediği ilk süreç.</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <div class="p-3 bg-white rounded border shadow-sm h-100">
+                                        <label class="form-label fw-bold text-success"><i class="bi bi-5-circle me-1"></i> Ön Sonuç İlan Aralığı</label>
+                                        <div class="input-group input-group-sm">
+                                            <span class="input-group-text bg-light">Başlangıç</span>
+                                            <input type="datetime-local" name="takvim.OnSonucIlanBaslangic" class="form-control" value="@Model.AktifTakvim?.OnSonucIlanBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            <span class="input-group-text bg-light">Bitiş</span>
+                                            <input type="datetime-local" name="takvim.OnSonucIlanBitis" class="form-control" value="@Model.AktifTakvim?.OnSonucIlanBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                        </div>
+                                        <div class="form-text small text-muted mt-2">Geçici sonuçların ve puanların personel paneline yansıyacağı tarih aralığı.</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-6">
+                                    <div class="p-3 bg-white rounded border shadow-sm h-100">
+                                        <label class="form-label fw-bold text-warning"><i class="bi bi-6-circle me-1"></i> Personel İtiraz Süreci</label>
+                                        <div class="input-group input-group-sm">
+                                            <span class="input-group-text bg-light">Başlangıç</span>
+                                            <input type="datetime-local" name="takvim.ItirazBaslangic" class="form-control" value="@Model.AktifTakvim?.ItirazBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            <span class="input-group-text bg-light">Bitiş</span>
+                                            <input type="datetime-local" name="takvim.ItirazBitis" class="form-control" value="@Model.AktifTakvim?.ItirazBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                        </div>
+                                        <div class="form-text small text-muted mt-2">Puanından memnun olmayan personelin resmi itiraz yapabileceği süre.</div>
+                                    </div>
+                                </div>
+
+                                <div class="col-md-12">
+                                    <div class="p-3 bg-white rounded border shadow-sm border-success">
+                                        <div class="row align-items-center">
+                                            <div class="col-md-8">
+                                                <label class="form-label fw-bold text-success mb-0"><i class="bi bi-check2-all me-1"></i> İtiraz Değerlendirme </label>
+                                                <div class="input-group input-group-sm mt-2">
+                                                    <span class="input-group-text bg-light">Başlangıç</span>
+                                                    <input type="datetime-local" name="takvim.ItirazDegerlendirmeBaslangic" class="form-control" value="@Model.AktifTakvim?.ItirazDegerlendirmeBaslangic.ToString("yyyy-MM-ddTHH:mm")" required>
+                                                    <span class="input-group-text bg-light">Bitiş</span>
+                                                    <input type="datetime-local" name="takvim.ItirazDegerlendirmeBitis" class="form-control" value="@Model.AktifTakvim?.ItirazDegerlendirmeBitis.ToString("yyyy-MM-ddTHH:mm")" required>
+                                                </div>
+                                                <div class="form-text small text-muted mt-1">İtirazların nihai karara bağlandığı final aşaması.</div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <label class="form-label fw-bold small text-dark">Kesin Sonuç İlan Tarihi</label>
+                                                <input type="datetime-local" name="takvim.KesinSonucIlanTarihi" class="form-control form-control-sm border-success" value="@Model.AktifTakvim?.KesinSonucIlanTarihi.ToString("yyyy-MM-ddTHH:mm")" required>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                            </div>
+                        </div>
+
+                        <div class="card-footer bg-white py-3 text-end">
+                            <button type="reset" class="btn btn-outline-secondary btn-sm me-2">Formu Sıfırla</button>
+                            <button type="submit" class="btn btn-primary px-4 shadow-sm">
+                                <i class="bi bi-cloud-arrow-up-fill me-2"></i>Takvimi Güncelle ve Tüm Sisteme Uygula
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        @if (Model.IsAdminRole)
+        {
+            <div id="view-admin-panel" class="view-section">
+                <div class="content-header">
+                    <h2>Puan motoru katsayıları</h2>
+                    <p>YÖKSİS ve hesaplama ekranında kullanılan ünvan, nitelik, indeks, Q sınıfı ve faaliyet kategorisi üst sınırı değerleri veritabanından okunur; buradan güncellenir. Sekreterya ataması için <strong>Tüm Kullanıcılar</strong> menüsündeki Sekreterya panelini kullanın.</p>
+                </div>
+                <div class="row g-4">
+                    <div class="col-lg-6">
+                        <div class="card shadow-sm border-0 h-100">
+                            <div class="card-header bg-white fw-bold"><i class="bi bi-mortarboard me-1"></i> Ünvan katsayıları</div>
+                            <div class="card-body p-0">
+                                <table class="table table-sm mb-0 align-middle">
+                                    <thead class="table-light"><tr><th>Ünvan</th><th class="text-end" style="min-width:200px;">Katsayı</th></tr></thead>
+                                    <tbody>
+                                    @foreach (var uv in Model.Unvanlar)
+                                    {
+                                        <tr>
+                                            <td>@uv.UnvanAdi</td>
+                                            <td class="text-end">
+                                                <form method="post" asp-page-handler="AdminUpdateUnvanKatsayi" class="d-inline-flex gap-1 justify-content-end align-items-center flex-wrap">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="id" value="@uv.Id" />
+                                                    <input type="text" name="katsayi" class="form-control form-control-sm text-end" style="width:6rem;" value="@uv.Katsayi.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)" inputmode="decimal" />
+                                                    <button type="submit" class="btn btn-sm btn-primary">Kaydet</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-lg-6">
+                        <div class="card shadow-sm border-0 h-100">
+                            <div class="card-header bg-white fw-bold"><i class="bi bi-globe2 me-1"></i> Nitelik katsayıları</div>
+                            <div class="card-body p-0">
+                                <table class="table table-sm mb-0 align-middle">
+                                    <thead class="table-light"><tr><th>Nitelik</th><th class="text-end" style="min-width:200px;">Katsayı</th></tr></thead>
+                                    <tbody>
+                                    @foreach (var n in Model.AdminNitelikler)
+                                    {
+                                        <tr>
+                                            <td>@n.NitelikAdi</td>
+                                            <td class="text-end">
+                                                <form method="post" asp-page-handler="AdminUpdateNitelikKatsayi" class="d-inline-flex gap-1 justify-content-end align-items-center flex-wrap">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="id" value="@n.Id" />
+                                                    <input type="text" name="katsayi" class="form-control form-control-sm text-end" style="width:6rem;" value="@n.Katsayi.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)" inputmode="decimal" />
+                                                    <button type="submit" class="btn btn-sm btn-primary">Kaydet</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <div class="card shadow-sm border-0">
+                            <div class="card-header bg-white fw-bold"><i class="bi bi-journal-richtext me-1"></i> SCI / SSCI / AHCI — Q sınıfı katsayıları</div>
+                            <div class="card-body p-0 table-responsive">
+                                <table class="table table-sm mb-0 align-middle">
+                                    <thead class="table-light"><tr><th>İndeks</th><th>Q</th><th class="text-end" style="min-width:200px;">Katsayı</th></tr></thead>
+                                    <tbody>
+                                    @foreach (var q in Model.AdminQSinifSatirlari)
+                                    {
+                                        <tr>
+                                            <td>@q.IndeksAdi</td>
+                                            <td>@q.QSinifi</td>
+                                            <td class="text-end">
+                                                <form method="post" asp-page-handler="AdminUpdateQSinifiKatsayi" class="d-inline-flex gap-1 justify-content-end align-items-center flex-wrap">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="id" value="@q.Id" />
+                                                    <input type="text" name="katsayi" class="form-control form-control-sm text-end" style="width:6rem;" value="@q.Katsayi.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)" inputmode="decimal" />
+                                                    <button type="submit" class="btn btn-sm btn-primary">Kaydet</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-lg-6">
+                        <div class="card shadow-sm border-0 h-100">
+                            <div class="card-header bg-white fw-bold"><i class="bi bi-bookmark-star me-1"></i> İndeks katsayıları (Q dışı)</div>
+                            <div class="card-body p-0">
+                                <table class="table table-sm mb-0 align-middle">
+                                    <thead class="table-light"><tr><th>İndeks</th><th class="text-end" style="min-width:200px;">Katsayı</th></tr></thead>
+                                    <tbody>
+                                    @foreach (var ik in Model.AdminIndeksKatsayiSatirlari)
+                                    {
+                                        <tr>
+                                            <td>@ik.IndeksAdi</td>
+                                            <td class="text-end">
+                                                <form method="post" asp-page-handler="AdminUpdateIndeksKatsayi" class="d-inline-flex gap-1 justify-content-end align-items-center flex-wrap">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="id" value="@ik.Id" />
+                                                    <input type="text" name="katsayi" class="form-control form-control-sm text-end" style="width:6rem;" value="@ik.Katsayi.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)" inputmode="decimal" />
+                                                    <button type="submit" class="btn btn-sm btn-primary">Kaydet</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-lg-6">
+                        <div class="card shadow-sm border-0 h-100">
+                            <div class="card-header bg-white fw-bold"><i class="bi bi-grid-3x3-gap me-1"></i> Faaliyet kategorisi — maksimum temel puan</div>
+                            <div class="card-body p-0 table-responsive">
+                                <table class="table table-sm mb-0 align-middle">
+                                    <thead class="table-light"><tr><th>Kategori</th><th class="text-end" style="min-width:200px;">Maks.</th></tr></thead>
+                                    <tbody>
+                                    @foreach (var fk in Model.AdminFaaliyetKategorileri)
+                                    {
+                                        <tr>
+                                            <td class="small">@fk.KategoriAdi</td>
+                                            <td class="text-end">
+                                                <form method="post" asp-page-handler="AdminUpdateFaaliyetKategoriMaks" class="d-inline-flex gap-1 justify-content-end align-items-center flex-wrap">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="id" value="@fk.Id" />
+                                                    <input type="text" name="maksimumPuan" class="form-control form-control-sm text-end" style="width:6rem;" value="@fk.MaksimumPuan.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)" inputmode="decimal" />
+                                                    <button type="submit" class="btn btn-sm btn-primary">Kaydet</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
+        }
+        <div id="view-help" class="view-section">
+            <div class="content-header d-flex flex-wrap justify-content-between align-items-start gap-3">
+                <div class="flex-grow-1" style="min-width: 200px;">
+                    <h2 class="mb-2">Yardımcı Bilgiler / Formlar</h2>
+                    <p class="mb-0">Akademik teşvik süreciyle ilgili yönetmelik, kılavuz ve bilgilendirici dokümanlara buradan erişebilirsiniz.</p>
+                </div>
+                @if (Model.IsOversightRole)
+                {
+                    <div class="flex-shrink-0">
+                        <button type="button" class="btn btn-primary shadow-sm" data-bs-toggle="modal" data-bs-target="#yardimciAddModal">
+                            <i class="bi bi-plus-lg me-1"></i> Duyuru ekle
+                        </button>
+                    </div>
+                }
+            </div>
+            @if (TempData["SekreteryaMesaj"] != null)
+            {
+                <div class="alert alert-info shadow-sm">@TempData["SekreteryaMesaj"]</div>
+            }
+            <div class="dashboard-table-container">
+                <ul class="list-group shadow-sm" id="yardimciListGroup">
+                    @if (Model.Duyurular != null)
+                    {
+                        @foreach (var d in Model.Duyurular)
+                        {
+                            <li class="list-group-item d-flex align-items-start justify-content-between gap-3 flex-wrap">
+                                <div class="d-flex align-items-start flex-grow-1 min-w-0">
+                                    <i class="bi bi-folder-fill text-primary me-2 mt-1 flex-shrink-0"></i>
+                                    <div class="min-w-0">
+                                        @if (!string.IsNullOrWhiteSpace(d.Url))
+                                        {
+                                            <a class="text-decoration-none fw-medium" target="_blank" rel="noopener noreferrer" href="@d.Url">@d.Baslik</a>
+                                        }
+                                        else
+                                        {
+                                            <span class="fw-semibold d-block">@d.Baslik</span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(d.Icerik))
+                                        {
+                                            <div class="small text-muted mt-1" style="white-space: pre-wrap;">@d.Icerik</div>
+                                        }
+                                    </div>
+                                </div>
+                                <div class="d-flex align-items-center gap-2 flex-shrink-0 ms-auto">
+                                    <small class="text-muted">@d.OlusturmaTarihi.ToString("dd.MM.yyyy HH:mm")</small>
+                                    @if (Model.IsOversightRole)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-outline-secondary btn-yardimci-edit" data-id="@d.Id">Düzenle</button>
+
+                                        <form method="post" asp-page-handler="SekreteryaDeleteDuyuru" class="d-inline">
+                                            @Html.AntiForgeryToken()
+                                            <input type="hidden" name="id" value="@d.Id" />
+                                            @* type="submit" yerine "button" yaptık, böylece onay almadan asla silmez *@
+                                            <button type="button" class="btn btn-sm btn-outline-danger" onclick="confirmDeleteDuyuru(this)">Sil</button>
+                                        </form>
+                                    }
+                                </div>
+                            </li>
+                        }
+                    }
+                    <li class="list-group-item d-flex align-items-center">
+                        <i class="bi bi-folder-fill text-primary me-2"></i>
+                        <a class="text-decoration-none" target="_blank" rel="noopener noreferrer"
+                           href="https://www.giresun.edu.tr/Files/ckFiles/giresun-edu-tr/Akademik%20Tesvik%20Odenegi%20Sure%C3%A7%20Takvimi%202025%20-%20Online.pdf">
+                            Akademik Teşvik Ödeneği Süreç Takvimi
+                        </a>
+                    </li>
+                    <li class="list-group-item d-flex align-items-center">
+                        <i class="bi bi-folder-fill text-primary me-2"></i>
+                        <a class="text-decoration-none" target="_blank" rel="noopener noreferrer"
+                           href="https://www.giresun.edu.tr/Files/ckFiles/giresun-edu-tr/Akademik%20Tesvik%20Odenegi%20Yonetmeligi%202018_11834%20ve%202020_2043%20-%20Copy%201.pdf">
+                            Akademik Teşvik Ödeneği Yönetmeliği
+                        </a>
+                    </li>
+                    <li class="list-group-item d-flex align-items-center">
+                        <i class="bi bi-folder-fill text-primary me-2"></i>
+                        <a class="text-decoration-none" target="_blank" rel="noopener noreferrer"
+                           href="https://www.giresun.edu.tr/Files/ckFiles/giresun-edu-tr/GRU%20Akademik%20Tesvik%20Odenegi%20Basvuru%20Kilavuzu%202025%20ver%201.pdf">
+                            GRÜ Akademik Teşvik Ödeneği Başvuru Kılavuzu
+                        </a>
+                    </li>
+                    <li class="list-group-item d-flex align-items-center">
+                        <i class="bi bi-folder-fill text-primary me-2"></i>
+                        <a class="text-decoration-none" target="_blank" rel="noopener noreferrer"
+                           href="https://www.giresun.edu.tr/Files/ckFiles/giresun-edu-tr/KVKK%20Mevzuat%20Uyarinca%20AT%20Odenegi%20Basvurusu%20Aydinlatma%20Metni%202025.pdf">
+                            Akademik Teşvik Ödeneği Başvurusu Aydınlatma Metni
+                        </a>
+                    </li>
+                </ul>
+            </div>
+        </div>
+
+
+
+        @if (Model.IsOversightRole)
+        {
+            <div class="modal fade" id="yardimciAddModal" tabindex="-1" aria-labelledby="yardimciAddModalLabel" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered modal-lg">
+                    <div class="modal-content">
+                        <div class="modal-header border-bottom" style="border-color: #dce8f5 !important;">
+                            <h5 class="modal-title fw-bold text-primary" id="yardimciAddModalLabel">Duyuru ekle</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Kapat"></button>
+                        </div>
+                        <form method="post" asp-page-handler="SekreteryaAddDuyuru" id="yardimciAddForm">
+                            @Html.AntiForgeryToken()
+                            <div class="modal-body">
+                                <p class="rounded-2 p-3 mb-3 small border-0" style="background-color: #e6f0fa; color: #1e3c72;">Başlık zorunludur; açıklama metni veya bağlantıdan en az biri girilmelidir. Bağlantı varsa satır, alttaki sabit formlar gibi tıklanabilir link olarak görünür.</p>
+                                <div class="mb-3">
+                                    <label class="form-label">Başlık</label>
+                                    <input type="text" name="baslik" id="yardimciAddBaslik" class="form-control" maxlength="200" required placeholder="Listede görünecek başlık" />
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label">Metin <span class="text-muted fw-normal">(isteğe bağlı)</span></label>
+                                    <textarea name="icerik" id="yardimciAddIcerik" class="form-control" rows="3" placeholder="Kısa açıklama…"></textarea>
+                                </div>
+                                <div class="mb-0">
+                                    <label class="form-label">Bağlantı (URL) <span class="text-muted fw-normal">(isteğe bağlı)</span></label>
+                                    <input type="text" name="url" id="yardimciAddUrl" class="form-control" maxlength="2000" placeholder="https://… veya site adresi" />
+                                </div>
+                            </div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Vazgeç</button>
+                                <button type="submit" class="btn btn-primary">Yayınla</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal fade" id="yardimciEditModal" tabindex="-1" aria-hidden="true">
+                <div class="modal-dialog modal-dialog-centered">
+                    <div class="modal-content">
+                        <div class="modal-header border-bottom" style="border-color: #dce8f5 !important;">
+                            <h5 class="modal-title fw-bold text-primary">Kaydı düzenle</h5>
+                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Kapat"></button>
+                        </div>
+                        <form method="post" asp-page-handler="SekreteryaUpdateDuyuru">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="id" id="yardimciEditId" />
+                            <div class="modal-body">
+                                <div class="mb-3">
+                                    <label class="form-label">Başlık</label>
+                                    <input type="text" name="baslik" id="yardimciEditBaslik" class="form-control" maxlength="200" required />
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label">Metin</label>
+                                    <textarea name="icerik" id="yardimciEditIcerik" class="form-control" rows="3"></textarea>
+                                </div>
+                                <div class="mb-0">
+                                    <label class="form-label">Bağlantı (URL)</label>
+                                    <input type="text" name="url" id="yardimciEditUrl" class="form-control" maxlength="2000" />
+                                </div>
+                            </div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Vazgeç</button>
+                                <button type="submit" class="btn btn-primary">Kaydet</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+
+    @if (Model.IsOversightRole)
+    {
+        <div class="modal fade" id="sekreteryaUserHistoryModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-fullscreen-lg-down modal-xl modal-dialog-scrollable">
+                <div class="modal-content">
+                    <div class="modal-header bg-light border-bottom">
+                        <h5 class="modal-title fw-semibold" id="sekreteryaUserHistoryTitle">Başvuru geçmişi</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Kapat"></button>
+                    </div>
+                    <div class="modal-body bg-body-secondary">
+                        <div id="sekreteryaUserHistoryLoading" class="text-muted py-5 text-center">Yükleniyor…</div>
+                        <div id="sekreteryaUserHistoryContent" style="display:none;" class="d-flex flex-column gap-3"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- KOMİSYON MODAL  -->
+    <div class="modal fade" id="reviewModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered">
+            <div class="modal-content border-0 shadow-lg">
+                <div class="modal-header modal-header-custom">
+                    <h5 class="modal-title"><i class="bi bi-person-lines-fill me-2"></i> Başvuru Değerlendirme Panel</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div id="modalLoading" class="text-center py-5"><div class="spinner-border text-primary"></div></div>
+                    <div id="modalContent" class="row" style="display:none;">
+
+                        <div class="col-lg-4 border-end">
+    <h6 class="text-primary fw-bold mb-3 border-bottom pb-2">Başvuru Bilgileri</h6>
+
+    <div class="mb-3">
+        <div class="info-label">Adı Soyadı</div>
+        <div class="info-value" id="mdlName">-</div>
+    </div>
+
+    <div class="mb-3">
+        <div class="info-label">Beyan Edilen Puan</div>
+        <div class="info-value text-primary fs-3 fw-bold" id="mdlScore">-</div>
+
+        @if (Model.IsAtddikRole)
+        {
+            <div id="atddikScoreEdit" class="mt-2">
+                <button type="button" class="btn btn-outline-primary btn-sm w-100 mb-2 shadow-sm" onclick="toggleScoreEdit()">
+                    <i class="bi bi-pencil-square me-1"></i> Puanı Revize Et
+                </button>
+
+                <div id="scoreEditInputGroup" style="display:none;" class="p-3 border rounded bg-light shadow-sm border-primary">
+                    <label class="small fw-bold mb-1 text-dark">Yeni Nihai Puanı Belirle:</label>
+                    <div class="input-group input-group-sm mb-2">
+                        <input type="number" step="0.01" id="mdlOnaylananPuan" class="form-control border-primary" placeholder="Puan giriniz...">
+                        <button class="btn btn-primary" type="button" onclick="updateAtddikPuan()">Kaydet</button>
+                    </div>
+                    <div class="small text-muted mt-1">
+                        Birim Beyan Puanı: <span id="mdlBirimPuan" class="fw-bold">0.00</span>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+
+                            <div id="votingSummary" class="mt-3 p-3 bg-light border rounded d-none shadow-sm">
+                                <h6 id="votingLabel" class="small fw-bold border-bottom pb-2 mb-2 text-dark">
+                                    @(Model.IsAtddikRole ? "ATDDİK Oy Dağılımı" : "Birim Komisyonu Oy Dağılımı")
+                                </h6>
+
+                                <div class="d-flex gap-5 small text-dark">
+                                    <span>Onay: <b id="statOnay" class="text-dark">0</b></span>
+
+                                    @if (Model.IsAtddikRole)
+                                    {
+                                        <span>Red: <b id="statRed" class="text-dark">0</b></span>
+                                    }
+
+                                    <span>Revize: <b id="statRevize" class="text-dark">0</b></span>
+                                </div>
+                            </div>
+
+    <div id="mdlStatusBadge" class="mt-3 p-2 rounded bg-light text-center small fw-bold text-dark d-none border"></div>
+
+<div id="objectionTextPanel" class="mt-4 d-none">
+    <h6 class="fw-bold small mb-2" style="color: #fd7e14;"> 
+        <i class="bi bi-exclamation-octagon-fill me-1"></i> İtiraz Gerekçesi
+    </h6>
+    <div id="mdlObjectionReason" class="p-3 border rounded shadow-sm bg-white" 
+         style="border: 1.5px solid #fd7e14 !important; border-left: 5px solid #fd7e14 !important; font-size: 13px; color: #333; line-height: 1.5; min-height: 80px; white-space: pre-wrap;">
+        -
+    </div>
+</div>
+
+@if (Model.IsAtddikRole)
+{
+   <div id="atddikDecisionSection" class="mt-4 d-none">
+    <h6 class="fw-bold text-danger small mb-2">
+        <i class="bi bi-x-octagon-fill me-1"></i> Red Nedeni
+    </h6>
+    <div id="mdlRejectReasonText" class="p-3 border rounded shadow-sm bg-white d-none"
+         style="border: 1.5px solid #dc3545 !important; border-left: 5px solid #dc3545 !important; font-size: 13px; color: #333; line-height: 1.5; min-height: 80px; white-space: pre-wrap;">
+        -
+    </div>
+</div>
+}
+
+
+    <div id="waitingPresidentMessage" class="alert alert-info mt-3 small d-none">
+        <i class="bi bi-info-circle me-1"></i> Komisyon başkanının nihai kararı bekleniyor.
+    </div>
+</div>
+
+                        <div class="col-lg-8">
+                            <h6 class="text-primary fw-bold mb-3 border-bottom pb-2">Kanıt Dosyaları ve Belge İnceleme</h6>
+                            <div id="komisyonFilesList" style="max-height: 600px; overflow-y: auto; padding-right: 10px;">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+<div class="modal-footer bg-light d-flex justify-content-between px-4 py-3">
+    <div id="modalProcessedMsg" class="text-dark fw-bold text-center w-100 d-none">
+        <i class="bi bi-lock-fill me-1"></i> Bu başvuru sonuçlandırılmıştır. İşlem yapılamaz.
+    </div>
+                    <div id="modalActions" class="d-flex gap-3 ms-auto">
+                        @if (Model.IsAtddikRole)
+                        {
+                            <form method="post" asp-page-handler="UpdateStatus" id="formReject">
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="basvuruId" id="rejectId" />
+                                <input type="hidden" name="yeniDurumId" value="4" />
+                                <input type="hidden" name="aciklama" id="rejectNote" />
+                                <button type="button" onclick="submitDecision('reject')" class="btn btn-danger px-3 shadow-sm">Reddet</button>
+                            </form>
+                        }
+                        <form method="post" asp-page-handler="UpdateStatus" id="formRevise">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="basvuruId" id="reviseId" />
+                            <input type="hidden" name="yeniDurumId" value="5" />
+                            <input type="hidden" name="aciklama" id="reviseNote" />
+                            <button type="button" onclick="submitDecision('revise')" class="btn btn-warning px-3 shadow-sm">Revize İste</button>
+                        </form>
+
+                        <form method="post" asp-page-handler="UpdateStatus" id="formApprove">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="basvuruId" id="approveId" />
+                            <input type="hidden" name="yeniDurumId" value="3" />
+                            <button type="button" onclick="submitDecision('approve')" class="btn btn-success px-4 shadow-sm">Onayla</button>
+                        </form>
+                    </div>
+</div>
+                </div>
+            </div>
+        </div>
+    @if (Model.IsKomisyonBaskani && !Model.IsAtddikRole && !Model.IsOversightRole && Model.IsBirimEvrakTeslimAcik)
+    {
+        <form method="post" asp-page-handler="ApproveDispatchToAtddik" id="singleDispatchForm" class="d-none">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="basvuruId" id="singleDispatchBasvuruId" />
+        </form>
+
+        var topluSevkListesi = Model.KomisyonKararlari.Where(x => x.DurumId == 3 && x.FormlarYuklendiMi).ToList();
+        <div class="modal fade" id="bulkCompletedListModal" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+                <div class="modal-content border-0 shadow-lg">
+                    <div class="modal-header bg-atos-blue text-white">
+                        <h5 class="modal-title">
+                            <i class="bi bi-collection-fill me-2"></i> ATDDİK'e Sevk Edilecek Tamamlanan Başvurular (@topluSevkListesi.Count)
+                        </h5>
+                        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                    </div>
+                    <form method="post" asp-page-handler="ApproveMultipleDispatchToAtddik" id="bulkDispatchForm">
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="basvuruIds" id="bulkDispatchBasvuruIds" />
+                        <div class="modal-body p-4">
+                            <p class="small text-muted mb-3">
+                                İmzalı Form 2, 3 ve 4 belgeleri yüklenerek tamamlanmış olan başvurular aşağıda listelenmiştir.
+                                <strong>ATDDİK'e Sevk Et</strong> butonuna bastığınızda onayınızla birlikte doğrudan ATDDİK'e gönderilecektir.
+                            </p>
+                            <div class="table-responsive border rounded">
+                                <table class="table table-sm table-hover align-middle mb-0">
+                                    <thead class="table-light">
+                                        <tr>
+                                            <th style="width: 40px;" class="text-center">
+                                                <input type="checkbox" class="form-check-input" id="bulkModalSelectAll"
+                                                       checked="@(topluSevkListesi.Count > 0 ? "checked" : null)"
+                                                       disabled="@(topluSevkListesi.Count == 0 ? "disabled" : null)"
+                                                       onchange="toggleAllBulkCompletedModal(this.checked)" />
+                                            </th>
+                                            <th>Başvuru No</th>
+                                            <th>Başvuru Sahibi</th>
+                                            <th>Başkan Kararı</th>
+                                            <th>Durum</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @if (topluSevkListesi.Count == 0)
+                                        {
+                                            <tr>
+                                                <td colspan="5" class="text-center text-muted py-4">
+                                                    Şu an ATDDİK'e sevk edilmeyi bekleyen (formları yüklenmiş) başvuru bulunmuyor.
+                                                </td>
+                                            </tr>
+                                        }
+                                        else
+                                        {
+                                            @foreach (var s in topluSevkListesi)
+                                            {
+                                                <tr>
+                                                    <td class="text-center">
+                                                        <input type="checkbox" class="form-check-input bulk-completed-cb" value="@s.BasvuruId" data-no="@s.BasvuruNo" checked onchange="syncBulkModalSelectAll()" />
+                                                    </td>
+                                                    <td><strong>@s.BasvuruNo</strong></td>
+                                                    <td>@s.BasvuruSahibi</td>
+                                                    <td class="small">@s.BaskanKarari</td>
+                                                    <td>@Html.Raw(s.Durum)</td>
+                                                </tr>
+                                            }
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="modal-footer bg-light d-flex justify-content-between">
+                            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Vazgeç</button>
+                            <button type="button" class="btn btn-primary px-4 fw-bold"
+                             disabled="@(topluSevkListesi.Count == 0 ? "disabled" : null)"
+                             onclick="confirmBulkDispatchToAtddik()">
+                             <i class="bi bi-send-check-fill me-1"></i> ATDDİK'e Sevk Et
+                              </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    }
+    <!-- BAŞVURUYU TAMAMLA MODALI -->
+    <div class="modal fade" id="finalizeModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content border-0 shadow">
+                <div class="modal-header bg-atos-blue text-white">
+                    <h5 class="modal-title"><i class="bi bi-file-earmark-check-fill me-2"></i> Başvuruyu Tamamla (Formları Yükle): <span id="finBasvuruNo"></span></h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <form method="post" asp-page-handler="FinalizeApplication" id="finalizeForm" enctype="multipart/form-data">
+                    @Html.AntiForgeryToken()
+                    <div class="modal-body p-4">
+                        <input type="hidden" name="basvuruId" id="finBasvuruId" />
+
+                        <div class="row">
+                            <div class="col-md-6 border-end">
+                                <h6 class="fw-bold text-primary mb-3"><i class="bi bi-download me-2"></i>1. Karar Formlarını İndir</h6>
+                                <p class="small text-muted">Aşağıdaki formları indirip doldurunuz ve ıslak imza sürecini tamamlayıp sağ taraftan sisteme yükleyiniz.</p>
+
+                                <div class="list-group list-group-flush">
+                                    <a href="https://akademiktesvik.giresun.edu.tr/Files/ckFiles/akademiktesvik-giresun-edu-tr/Formlar/Belgeler/BirimAkademikTesvikBasvuruveIncelemeKomisyonuKararTutanagi.docx"
+                                       class="list-group-item list-group-item-action d-flex align-items-center py-3" target="_blank">
+                                        <i class="bi bi-file-earmark-word text-primary fs-4 me-3"></i>
+                                        <div>
+                                            <div class="fw-bold small">Form 2</div>
+                                            <div class="text-muted" style="font-size: 11px;">Komisyon Karar Tutanağı</div>
+                                        </div>
+                                    </a>
+                                    <a href="https://akademiktesvik.giresun.edu.tr/Files/ckFiles/akademiktesvik-giresun-edu-tr/Formlar/Belgeler/BirimAkademikTesvikBasvuruveIncelemeKomisyonuDegerlendirmeRaporu.docx"
+                                       class="list-group-item list-group-item-action d-flex align-items-center py-3" target="_blank">
+                                        <i class="bi bi-file-earmark-word text-primary fs-4 me-3"></i>
+                                        <div>
+                                            <div class="fw-bold small">Form 3</div>
+                                            <div class="text-muted" style="font-size: 11px;">Komisyon Değerlendirme Raporu</div>
+                                        </div>
+                                    </a>
+                                    <a href="https://akademiktesvik.giresun.edu.tr/Files/ckFiles/akademiktesvik-giresun-edu-tr/Formlar/Belgeler/BirimAkademikTesvikBasvuruveIncelemeKomisyonuPuanTablosu.xlsx"
+                                       class="list-group-item list-group-item-action d-flex align-items-center py-3" target="_blank">
+                                        <i class="bi bi-file-earmark-excel text-success fs-4 me-3"></i>
+                                        <div>
+                                            <div class="fw-bold small">Form 4</div>
+                                            <div class="text-muted" style="font-size: 11px;">Komisyon Puan Tablosu</div>
+                                        </div>
+                                    </a>
+                                </div>
+                            </div>
+
+                            <div class="col-md-6">
+                                <h6 class="fw-bold text-primary mb-3"><i class="bi bi-upload me-2"></i>2. İmzalı Belgeleri Yükle</h6>
+                                <div class="mb-3">
+                                    <label class="form-label small fw-bold">İmzalı Karar Tutanağı (Form 2) <span class="text-danger">*</span></label>
+                                    <input type="file" name="form2" class="form-control form-control-sm" accept=".pdf" required onchange="validatePdfFile(this)">
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label small fw-bold">İmzalı Değerlendirme Raporu (Form 3) <span class="text-danger">*</span></label>
+                                    <input type="file" name="form3" class="form-control form-control-sm" accept=".pdf" required onchange="validatePdfFile(this)">
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label small fw-bold">İmzalı Puan Tablosu (Form 4) <span class="text-danger">*</span></label>
+                                    <input type="file" name="form4" class="form-control form-control-sm" accept=".pdf" required onchange="validatePdfFile(this)">
+                                </div>
+                                <div class="alert alert-info py-2 small" role="alert">
+                                    <i class="bi bi-info-circle-fill me-2"></i>
+                                    Belgeleri yüklediğinizde başvuru, ATDDİK'e sevk edilmek üzere Birim Komisyonu Başkanının onayına sunulacaktır.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer bg-light">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Vazgeç</button>
+                        <button type="submit" class="btn btn-primary px-4">
+                            <i class="bi bi-upload me-1"></i> Formları Yükle ve Başkan Onayına Sun
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+<!-- KULLANICI MODAL -->
+<div class="modal fade" id="userDetailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header modal-header-custom">
+                <h5 class="modal-title"><i class="bi bi-file-earmark-person-fill me-2"></i> Başvuru Detaylarım</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-4">
+                <div id="userModalLoading" class="text-center py-5"><div class="spinner-border text-primary"></div></div>
+                
+                <div id="userModalContent" class="row" style="display:none;">
+                        <div class="col-lg-4 border-end">
+                            <div class="mb-3">
+                                <div class="info-label small text-muted">Dönem</div>
+                                <div class="info-value fw-bold" id="usrDonem">-</div>
+                            </div>
+
+                            <div class="mb-3">
+                                <div id="usrStatusBadge" class="badge fs-6">-</div>
+                            </div>
+
+                            <div class="mb-3">
+                                <div class="info-label small text-muted">Beyan Puanı</div>
+                                <div class="info-value text-primary fs-4 fw-bold" id="usrScore">-</div>
+                            </div>
+
+                            <div id="pointRevisedAlert" class="mt-3 d-none">
+                                <div class="alert alert-info border-0 shadow-sm p-2 d-flex align-items-center" style="background-color: #e7f3ff; border-left: 4px solid #007bff !important;">
+                                    <i class="bi bi-info-circle-fill text-primary me-2"></i>
+                                    <div style="font-size: 11px; color: #004085; line-height: 1.3;">
+                                        <strong>Bilgi:</strong> Beyan ettiğiniz puan ATDDİK tarafından incelenmiş ve güncellenmiştir.
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="userObjectionArea" class="mt-4" style="display:none;">
+                                <h6 class="fw-bold text-danger mb-2" style="font-size: 14px;">
+                                    <i class="bi bi-exclamation-octagon-fill me-1"></i> İtiraz Gerekçem
+                                </h6>
+                                <div id="usrObjectionNote" class="p-3 border rounded bg-white shadow-sm"
+                                     style="border: 1.5px solid #dc3545 !important; border-left: 5px solid #dc3545 !important; font-size: 13px; color: #333; min-height: 60px; line-height: 1.5; white-space: pre-wrap;">
+                                    -
+                                </div>
+                            </div>
+
+                            <div id="revisionFeedbackArea" class="mt-4" style="display:none;">
+                                <h6 id="usrFeedbackTitle" class="fw-bold mb-2" style="color: #1e3c72; font-size: 15px;">Revize Notu</h6>
+                                <div id="usrKomisyonNote" class="p-3 border rounded bg-light"
+                                     style="border: 1.5px solid #1e3c72 !important; font-size: 13px; color: #333; min-height: 80px; line-height: 1.5;">
+                                    -
+                                </div>
+                            </div>
+                        </div>
+
+                    <div class="col-lg-8">
+                        <ul class="nav nav-tabs mb-3" id="userTabs" role="tablist">
+                            <li class="nav-item">
+                                <button class="nav-link active" id="files-tab" data-bs-toggle="tab" data-bs-target="#view-files" type="button">Dosyalarım</button>
+                            </li>
+                            <li class="nav-item" id="editTabLi" style="display:none;">
+                                <button class="nav-link text-primary fw-bold" id="edit-tab" data-bs-toggle="tab" data-bs-target="#edit-app" type="button">
+                                    <i class="bi bi-pencil-square"></i> Düzenle ve Yeniden Gönder
+                                </button>
+                            </li>
+                        </ul>
+
+                        <div class="tab-content pt-2">
+                            
+                            <div class="tab-pane fade show active" id="view-files">
+                                <div id="userFilesList" class="file-list-container">
+                                </div>
+                            </div>
+
+                            <div class="tab-pane fade" id="edit-app">
+                                <div id="resubmitInfoBox" class="alert alert-info d-flex align-items-center mb-3 py-2">
+                                    <i class="bi bi-info-circle-fill me-2"></i>
+                                    <span id="resubmitTargetText" style="font-size: 13px;"></span>
+                                </div>
+                                <form method="post" asp-page-handler="ReviseApplication" enctype="multipart/form-data">
+                                    @Html.AntiForgeryToken()
+                                    <input type="hidden" name="basvuruId" id="reviseAppId" />
+    
+                                    <div class="row g-3 mb-3">
+                                        <div class="col-md-6">
+                                            <label class="form-label fw-bold small">Puanımı Güncelle (İsteğe Bağlı)</label>
+                                            <input type="number" step="0.01" name="yeniPuan" id="reviseScoreInput" class="form-control form-control-sm" />
+                                        </div>
+                                            <div class="col-md-6" id="generalFileUploadSection">
+                                                <!-- id eklendi -->
+                                                <label class="form-label fw-bold small">Yeni Kanıt/Belge Ekle (Birden Fazla Seçebilirsiniz)</label>
+                                                <input type="file" name="yeniDosyalar" class="form-control form-control-sm" multiple accept=".pdf,.jpg,.jpeg,.png" />
+                                                <div class="form-text" style="font-size: 10px;">Birden fazla dosya seçmek için CTRL tuşuna basılı tutun.</div>
+                                            </div>
+                                        </div>
+
+                                        <div class="mb-3">
+                                        <label class="form-label fw-bold text-primary small">Mevcut Dosyaları Yönet</label>
+                                        <div id="editFilesList" class="p-2 border rounded bg-light shadow-inner" style="max-height: 250px; overflow-y: auto;">
+                                        </div>
+                                    </div>
+
+                                    <div class="d-flex justify-content-end">
+                                        <button type="submit" class="btn btn-success btn-sm px-4 shadow-sm">
+                                            <i class="bi bi-send-fill me-1"></i> Değişiklikleri Gönder
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
+
+                        </div> 
+                    </div> 
+                </div> 
+            </div> 
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Kapat</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+<div class="modal fade" id="newPeriodModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Yeni Akademik Dönem Oluştur</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form method="post" asp-page-handler="CreateNewPeriod">
+                @Html.AntiForgeryToken()
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label">Dönem/Yıl Adı</label>
+                        <input type="text" name="donemAdi" class="form-control" placeholder="Örn: 2025 Yılı Teşvik Dönemi" required>
+                        <small class="text-muted">Yeni dönem oluşturulduğunda sistem otomatik olarak boş bir takvim atayacaktır.</small>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">İptal</button>
+                    <button type="submit" class="btn btn-primary">Dönemi Oluştur</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+    <script id="makaleLookupData" type="application/json">@Html.Raw(Model.MakaleLookupJson ?? "null")</script>
+    @Html.AntiForgeryToken()
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+<script src="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/js/tom-select.complete.min.js"></script>
+    <script src="~/js/site.js"></script>
+    <script>
+    document.addEventListener('DOMContentLoaded', function() {
+    initializeIndexPage({
+    switchRoleUrl: '?handler=SwitchRole', 
+    makaleCalcUrl: '@Url.Page("Index", "MakaleCalculate")',
+    antiForgeryToken: document.querySelector('input[name="__RequestVerificationToken"]')?.value || "",
+    isKomisyon: ("@isKomisyon" === "true"),
+    hasError: ("@hasError" === "true"),
+    applicationSuccess: ("@basvuruBasarili" === "true"),
+    isKomisyonBaskani: ("@isKomisyonBaskani" === "true"),
+    isAtddik: ("@(Model.IsAtddikRole.ToString().ToLower())" === "true"),
+    isSecretariatReadOnly: ("@isOversightRole" === "true"),
+    isSekreteryaRole: ("@isOversightRole" === "true"),
+    isAdminRole: ("@isAdminRole" === "true"),
+    selectedRolId: @(ViewData["SeciliRolId"] ?? 0),
+    forceDashboard: ("@forceDashboard" === "true"),
+    isBirimEvrakTeslimAcik: ("@Model.IsBirimEvrakTeslimAcik.ToString().ToLower()" === "true"),
+    isBirimIncelemeAcik: ("@Model.IsBirimIncelemeAcik.ToString().ToLower()" === "true"),
+        isBasvuruAcik: ("@Model.IsBasvuruAcik.ToString().ToLower()" === "true"),
+    isAtddikTakvimAcik: ("@Model.IsAtddikIncelemeAcik.ToString().ToLower()" === "true"),
+    isItirazTakvimAcik: ("@Model.IsItirazDegerlendirmeAcik.ToString().ToLower()" === "true"),
+    notificationsUrl: '?handler=Notifications',
+    markNotificationReadUrl: '?handler=MarkNotificationRead',
+    markAllNotificationsReadUrl: '?handler=MarkAllNotificationsRead'
+});
+
+
+    @if (TempData["BasariMesaji"] != null)
+{
+    <text>
+    Swal.fire({
+        icon: 'success',
+        title: 'Başarılı!',
+        html: `@Html.Raw(TempData["BasariMesaji"])`, 
+        confirmButtonColor: '#1e3c72'
+    });
+    </text>
+}
+
+@if (TempData["HataMesaji"] != null)
+{
+    <text>
+    Swal.fire({
+        icon: 'error',
+        title: 'İşlem Başarısız',
+        html: `@Html.Raw(TempData["HataMesaji"])`,
+        confirmButtonColor: '#1e3c72'
+    });
+    </text>
+}
+
+    @if (TempData["Mesaj"] != null)
+    {
+        <text>
+            Swal.fire({
+            icon: 'info',
+            title: 'Bilgi',
+            html: `@Html.Raw(TempData["Mesaj"])`,
+            confirmButtonColor: '#1e3c72'
+            });
+        </text>
+    }
+
+    @if (Model.IsOversightRole)
+{
+            <text>
+            var yardimciAddModalEl = document.getElementById('yardimciAddModal');
+            if (yardimciAddModalEl) {
+                yardimciAddModalEl.addEventListener('show.bs.modal', function () {
+                    var f = document.getElementById('yardimciAddForm');
+                    if (f) f.reset();
+                });
+            }
+
+            var sekreteryaUserHistoryBase = '@Url.Content("~/Index")?handler=SekreteryaKullaniciBasvuruGecmisi&kullaniciId=';
+            var sekreteryaKomisyonKararlariBase = '@Url.Content("~/Index")?handler=SekreteryaKomisyonKararlari&fakulteId=';
+
+            function sekreteryaEsc(s) {
+                if (s == null || s === undefined) return '';
+                var d = document.createElement('div');
+                d.textContent = s;
+                return d.innerHTML;
+            }
+
+           
+
+            
+
+            </text>
+}
+        }); 
+
+
+        // fetchYoksisData fonksiyonunu TAMAMEN DEĞİŞTİR:
+async function fetchYoksisData(forceRefresh) {
+    const adSoyad = document.getElementById('yoksisAdSoyadInput')?.value?.trim();
+
+    if (!adSoyad || adSoyad.length < 3) {
+        Swal.fire('Uyarı', 'Lütfen en az 3 karakter içeren bir Ad Soyad giriniz.', 'warning');
+        return;
+    }
+
+    const loadingTitle = forceRefresh ? 'YÖK\'ten yenileniyor...' : 'YÖK Akademik\'e bağlanılıyor...';
+    const loadingHtml = forceRefresh
+        ? `<b>${adSoyad}</b> için veriler YÖK\'ten tekrar çekiliyor ve kaydediliyor.<br>
+           <small class="text-muted">Bu işlem 20-40 saniye sürebilir.</small>`
+        : `<b>${adSoyad}</b> için faaliyetler yükleniyor (önbellek varsa anında gelir).<br>
+           <small class="text-muted">İlk kez çekimde 20-40 saniye sürebilir.</small>`;
+
+    Swal.fire({
+        title: loadingTitle,
+        html: loadingHtml,
+        allowOutsideClick: false,
+        didOpen: () => { Swal.showLoading(); }
+    });
+
+    try {
+        const formData = new FormData();
+        formData.append('yoksisAdSoyad', adSoyad);
+        formData.append('yoksisForceRefresh', forceRefresh ? 'true' : 'false');
+        formData.append('__RequestVerificationToken',
+            document.querySelector('input[name="__RequestVerificationToken"]').value);
+
+        const response = await fetch('?handler=FetchYoksisData', {
+            method: 'POST',
+            body: formData
+        });
+
+        const result = await response.json();
+        Swal.close();
+
+        if (!result.success) {
+            Swal.fire({
+                icon: 'error',
+                title: 'Veri Alınamadı',
+                html: result.message || 'YÖK Akademik\'ten veri çekilemedi.',
+                footer: '<small>Adı farklı yazılmış olabilir, lütfen tam ad-soyadı giriniz.</small>'
+            });
+            return;
+        }
+
+        if (!result.data || result.data.length === 0) {
+            Swal.fire({
+                icon: 'info',
+                title: 'Faaliyet Bulunamadı',
+                text: `${result.arastirmaciAdi || adSoyad} için YÖK Akademik'te kayıtlı faaliyet bulunamadı.`
+            });
+            return;
+        }
+
+        // Tabloyu doldur
+        const tbody = document.getElementById('yoksisTableBody');
+        tbody.innerHTML = '';
+
+        result.data.forEach(item => {
+            const badgeColor = {
+                'Makale': 'primary',
+                'Bildiri': 'info',
+                'Kitap': 'success',
+                'Kitap Bölümü': 'success',
+                'Proje': 'warning',
+                'Atıf': 'secondary'
+            }[item.tur] || 'dark';
+
+            tbody.innerHTML += `
+                <tr>
+                    <td><span class="badge bg-${badgeColor}">${escHtml(item.tur)}</span></td>
+                    <td style="font-size: 12px; max-width: 300px;">
+                        <div class="fw-semibold">${escHtml(item.ad)}</div>
+                        ${item.detay ? `<small class="text-muted">${escHtml(item.detay)}</small>` : ''}
+                    </td>
+                    <td>${escHtml(item.tarih)}</td>
+                    <td class="fw-bold text-primary">
+                        ${item.puan > 0 ? item.puan.toFixed(2) : '<span class="text-muted">—</span>'}
+                    </td>
+                    <td class="text-center">
+                        ${item.puan > 0
+                            ? `<button type="button" class="btn btn-sm btn-outline-success py-0"
+                                onclick="aktarYoksisPuan(${item.puan}, '${escHtml(item.ad).replace(/'/g,"\\'")}')">
+                                <i class="bi bi-plus-lg"></i> Aktar
+                               </button>`
+                            : `<span class="text-muted small">Manuel hesapla</span>`}
+                    </td>
+                </tr>`;
+        });
+
+        document.getElementById('yoksisArea').style.display = 'block';
+
+        const toplamPuan = result.data.reduce((s, x) => s + (x.puan || 0), 0);
+        const okTitle = result.fromCache ? 'Kayıtlı veriler gösterildi' : 'Veriler YÖK\'ten alındı';
+        Swal.fire({
+            icon: 'success',
+            title: okTitle,
+            html: `<b>${result.arastirmaciAdi || adSoyad}</b> için <b>${result.data.length}</b> faaliyet.<br>
+                   Toplam tahmini puan: <b class="text-primary">${toplamPuan.toFixed(2)}</b>`,
+            timer: 3000,
+            showConfirmButton: false
+        });
+
+    } catch (error) {
+        Swal.close();
+        Swal.fire('Hata', 'Sunucu bağlantısında sorun oluştu.', 'error');
+        console.error(error);
+    }
+}
+
+function escHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+        function aktarYoksisPuan(puan, ad) {
+            const beyanInput = document.querySelector('input[name="beyanPuan"]');
+            if(beyanInput) {
+                let mevcutPuan = parseFloat(beyanInput.value) || 0;
+                beyanInput.value = (mevcutPuan + puan).toFixed(2);
+
+                Swal.fire({
+                    icon: 'success',
+                    title: 'Puan Eklendi',
+                    text: ad + ' faaliyetine ait puan toplam beyanınıza eklendi.',
+                    timer: 2000,
+                    showConfirmButton: false
+                });
+            }
+        }
+function checkStatusAndOpenModal(id, statusId) {
+    const isBirimTakvimAcik = @(Model.IsBirimIncelemeAcik.ToString().ToLower());
+    const isAtddikTakvimAcik = @(Model.IsAtddikIncelemeAcik.ToString().ToLower());
+    const isItirazTakvimAcik = @(Model.IsItirazDegerlendirmeAcik.ToString().ToLower());
+    const isAtddikRole = @(Model.IsAtddikRole.ToString().ToLower());
+    const isSekreterya = @(Model.IsOversightRole.ToString().ToLower());
+
+    let externalLock = null;
+    if (!isSekreterya) {
+        if (isAtddikRole) {
+            if (!isAtddikTakvimAcik && !isItirazTakvimAcik) externalLock = 'atddik-takvim';
+        } else {
+            if (!isBirimTakvimAcik) externalLock = 'birim-takvim';
+            else if (statusId >= 3 && statusId !== 5) externalLock = 'birim-oy-tamam';
+        }
+    }
+
+    openReviewModal(id, { incomingStatusId: statusId, externalLock: externalLock });
+}
+
+                      function openObjectionModal(id, no) {
+            const idInput = document.getElementById('objBasvuruId');
+            const noSpan = document.getElementById('objBasvuruNo');
+
+            if (idInput) idInput.value = id;
+            if (noSpan) noSpan.innerText = no;
+
+            const modalEl = document.getElementById('objectionModal');
+
+            // Eğer önceden bir modal instance varsa onu kullan, yoksa yeni oluştur
+            let myModal = bootstrap.Modal.getInstance(modalEl);
+            if (!myModal) {
+                myModal = new bootstrap.Modal(modalEl);
+            }
+            myModal.show();
+        }
+
+    </script>
+    <!-- İTİRAZ MODALI (FORUM) -->
+    <div class="modal fade" id="objectionModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content border-0 shadow">
+                <div class="modal-header text-white" style="background-color: #fd7e14;">
+                    <h5 class="modal-title"><i class="bi bi-shield-exclamation me-2"></i> İtiraz Formu: <span id="objBasvuruNo"></span></h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <form method="post" asp-page-handler="SubmitObjection">
+                    @Html.AntiForgeryToken()
+                    <div class="modal-body p-4">
+                        <input type="hidden" name="basvuruId" id="objBasvuruId" />
+                        <div class="alert alert-info small mb-3">
+                            <i class="bi bi-info-circle me-1"></i> Puanınızda hata olduğunu düşünüyorsanız lütfen gerekçenizi detaylıca açıklayınız. İtirazınız ATDDİK tarafından tekrar değerlendirilecektir.
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">İtiraz Gerekçeniz</label>
+                            <textarea name="aciklama" class="form-control" rows="5" required placeholder="Hangi faaliyetin puanına, neden itiraz ettiğinizi belirtiniz..." minlength="20"></textarea>
+                        </div>
+                    </div>
+                    <div class="modal-footer bg-light">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Vazgeç</button>
+                        <button type="submit" class="btn px-4" style="background-color: #fd7e14; border-color: #fd7e14; color: white;">İtirazı Gönder</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+
+</body>
+</html>
