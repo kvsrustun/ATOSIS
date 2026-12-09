@@ -442,6 +442,7 @@ namespace ATOSIS.Pages
             ?? await _context.AkademikDonemler.OrderByDescending(d => d.Id).FirstOrDefaultAsync();
 
             await LoadRealDashboardDataAsync(userId.Value);
+            await LoadUserActiveExceptionsAsync(userId.Value);
 
             await LoadBaskanBirimKomisyonYonetimAsync(userId.Value);
 
