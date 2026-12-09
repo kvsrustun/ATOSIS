@@ -161,7 +161,18 @@ namespace ATOSIS.Pages
         public bool IsAtddikRole { get; set; } = false;
         public bool IsSekreteryaRole { get; set; }
         public bool IsAdminRole { get; set; }
+        public bool IsYetkiliRole { get; set; }
         public bool IsOversightRole { get; set; }
+
+        public List<BireyselSureIstisnasi> BireyselIstisnalar { get; set; } = new();
+        public List<Kullanici> IstisnaKullaniciListesi { get; set; } = new();
+        public BireyselSureIstisnasi? AktifBasvuruIstisnasi { get; set; }
+        public BireyselSureIstisnasi? AktifDosyaIstisnasi { get; set; }
+        public BireyselSureIstisnasi? AktifItirazIstisnasi { get; set; }
+
+        public bool CanUserBasvuru => IsBasvuruAcik || AktifBasvuruIstisnasi != null;
+        public bool CanUserDosyaYukle => IsBasvuruAcik || AktifDosyaIstisnasi != null;
+        public bool CanUserItiraz => IsItirazAcik || AktifItirazIstisnasi != null;
         public SurecTakvimi AktifTakvim { get; set; }
 
         [BindProperty(SupportsGet = true)]
@@ -372,6 +383,9 @@ namespace ATOSIS.Pages
 
             IsSekreteryaRole = selectedRolId == 6 || UserRole.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase);
             IsAdminRole = selectedRolId == 5 || UserRole.Contains("Admin", StringComparison.OrdinalIgnoreCase);
+            IsYetkiliRole = selectedRolId == 2 || UserRole.Contains("Yetkili", StringComparison.OrdinalIgnoreCase);
+
+            IsOversightRole = IsSekreteryaRole || IsAdminRole || IsYetkiliRole;
             IsOversightRole = IsSekreteryaRole || IsAdminRole;
 
             IsSuperUser = selectedRolId == 7; // Veritabanında SuperUser rolünü 7 olarak varsayıyoruz
@@ -406,8 +420,8 @@ namespace ATOSIS.Pages
                 ForceDashboardAfterLogin = true;
             }
 
-            IsKomisyonRole = UserRole.Contains("Komisyon") || UserRole.Contains("Birim") || UserRole.Contains("Yönetici") || UserRole.Contains("Admin")
-                || UserRole.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase);
+            IsKomisyonRole = UserRole.Contains("Komisyon") || UserRole.Contains("Birim") || UserRole.Contains("Yönetici")
+                || IsOversightRole;
 
             UserRoles = await _context.Kullanici_Roller
                 .Where(kr => kr.KullaniciId == userId.Value)
@@ -465,8 +479,9 @@ namespace ATOSIS.Pages
                 await LoadSekreteryaKullaniciListesiAsync();
                 await LoadSekreteryaKomisyonYonetimAsync();
                 await LoadSekreteryaFakulteKararPanosuAsync();
+                await LoadBireyselIstisnalarAsync();
             }
-
+            await LoadSekreteryaFakulteKararPanosuAsync();
             if (IsAdminRole)
             {
                 await LoadAdminKatsayiPanelAsync();
@@ -496,8 +511,141 @@ namespace ATOSIS.Pages
         }
 
         /// <summary>Sekreterya veya sistem yöneticisi — aynı idari panel yetkileri.</summary>
-        private bool CurrentUserIsOversight() => CurrentUserIsSekreterya() || CurrentUserIsAdmin();
+        private bool CurrentUserIsYetkili()
+        {
+            var rid = HttpContext.Session.GetInt32("SelectedRolId") ?? 0;
+            var rad = HttpContext.Session.GetString("SelectedRolAdi") ?? "";
+            return rid == 2 || rad.Contains("Yetkili", StringComparison.OrdinalIgnoreCase);
+        }
 
+        private bool CurrentUserIsOversight() => CurrentUserIsSekreterya() || CurrentUserIsAdmin() || CurrentUserIsYetkili();
+
+        private async Task LoadUserActiveExceptionsAsync(int userId)
+        {
+            var now = DateTime.Now;
+            var aktifs = await _context.BireyselSureIstisnalari
+                .AsNoTracking()
+                .Where(x => x.KullaniciId == userId
+                         && x.AktifMi
+                         && x.BaslangicTarihi <= now
+                         && x.BitisTarihi >= now)
+                .OrderByDescending(x => x.BitisTarihi)
+                .ToListAsync();
+
+            AktifBasvuruIstisnasi = aktifs.FirstOrDefault(x => x.IslemTuru == "BASVURU");
+            AktifDosyaIstisnasi = aktifs.FirstOrDefault(x => x.IslemTuru == "DOSYA_YUKLEME");
+            AktifItirazIstisnasi = aktifs.FirstOrDefault(x => x.IslemTuru == "ITIRAZ");
+        }
+
+        private async Task LoadBireyselIstisnalarAsync()
+        {
+            BireyselIstisnalar = await _context.BireyselSureIstisnalari
+                .Include(x => x.Kullanici).ThenInclude(u => u.Fakultesi)
+                .OrderByDescending(x => x.OlusturmaTarihi)
+                .Take(100)
+                .ToListAsync();
+
+            IstisnaKullaniciListesi = await _context.Kullanicilar
+                .AsNoTracking()
+                .Include(u => u.Fakultesi)
+                .Where(u => u.Aktif)
+                .OrderBy(u => u.Soyad).ThenBy(u => u.Ad)
+                .ToListAsync();
+        }
+
+        private async Task<bool> HasActiveExceptionAsync(int userId, string islemTuru)
+        {
+            var now = DateTime.Now;
+            return await _context.BireyselSureIstisnalari.AnyAsync(x =>
+                x.KullaniciId == userId &&
+                x.IslemTuru == islemTuru &&
+                x.AktifMi &&
+                x.BaslangicTarihi <= now &&
+                x.BitisTarihi >= now);
+        }
+
+        public async Task<IActionResult> OnPostAddBireyselIstisnaAsync(
+            int targetUserId,
+            string islemTuru,
+            DateTime baslangicTarihi,
+            DateTime bitisTarihi,
+            string aciklama)
+        {
+            if (!CurrentUserIsOversight()) return Forbid();
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
+
+            aciklama = (aciklama ?? "").Trim();
+            var gecerliTurler = new[] { "BASVURU", "DOSYA_YUKLEME", "ITIRAZ" };
+            if (!gecerliTurler.Contains(islemTuru))
+            {
+                TempData["HataMesaji"] = "Geçersiz işlem türü seçildi.";
+                return RedirectToPage();
+            }
+            if (baslangicTarihi >= bitisTarihi)
+            {
+                TempData["HataMesaji"] = "Başlangıç tarihi bitiş tarihinden önce olmalıdır.";
+                return RedirectToPage();
+            }
+            if (aciklama.Length < 5)
+            {
+                TempData["HataMesaji"] = "İstisna gerekçesi en az 5 karakter olmalıdır.";
+                return RedirectToPage();
+            }
+
+            var targetUser = await _context.Kullanicilar.FindAsync(targetUserId);
+            if (targetUser == null)
+            {
+                TempData["HataMesaji"] = "Seçilen kullanıcı bulunamadı.";
+                return RedirectToPage();
+            }
+
+            string rolAdi = CurrentUserIsAdmin() ? "Admin" : CurrentUserIsSekreterya() ? "Sekreterya" : "Yetkili Kişi";
+
+            _context.BireyselSureIstisnalari.Add(new BireyselSureIstisnasi
+            {
+                KullaniciId = targetUserId,
+                IslemTuru = islemTuru,
+                BaslangicTarihi = baslangicTarihi,
+                BitisTarihi = bitisTarihi,
+                Aciklama = aciklama,
+                TanimlayanKullaniciId = userId.Value,
+                TanimlayanRolAdi = rolAdi,
+                OlusturmaTarihi = DateTime.Now,
+                AktifMi = true
+            });
+
+            await _context.SaveChangesAsync();
+            await _logService.LogYazAsync(userId, "BIREYSEL_SURE_ISTISNASI", $"{targetUser.Ad} {targetUser.Soyad} için {islemTuru} izni verildi ({baslangicTarihi:g} - {bitisTarihi:g}). Gerekçe: {aciklama}");
+            TempData["SekreteryaMesaj"] = $"{targetUser.Ad} {targetUser.Soyad} için kişiye özel '{islemTuru}' süresi tanımlandı.";
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostToggleBireyselIstisnaAsync(int istisnaId)
+        {
+            if (!CurrentUserIsOversight()) return Forbid();
+            var row = await _context.BireyselSureIstisnalari.FindAsync(istisnaId);
+            if (row != null)
+            {
+                row.AktifMi = !row.AktifMi;
+                await _context.SaveChangesAsync();
+                TempData["SekreteryaMesaj"] = "Bireysel süre istisnası durumu güncellendi.";
+            }
+            return RedirectToPage();
+        }
+
+        public async Task<IActionResult> OnPostDeleteBireyselIstisnaAsync(int istisnaId)
+        {
+            if (!CurrentUserIsOversight()) return Forbid();
+            var row = await _context.BireyselSureIstisnalari.FindAsync(istisnaId);
+            if (row != null)
+            {
+                _context.BireyselSureIstisnalari.Remove(row);
+                await _context.SaveChangesAsync();
+                TempData["SekreteryaMesaj"] = "Bireysel süre istisnası silindi.";
+            }
+            return RedirectToPage();
+        }
         public async Task<IActionResult> OnPostSaveFileNoteAsync(int fileId, string note)
         {
             note = (note ?? "").Trim();
@@ -589,13 +737,11 @@ namespace ATOSIS.Pages
         public async Task<IActionResult> OnPostSubmitObjectionAsync(int basvuruId, string aciklama)
         {
             aciklama = (aciklama ?? "").Trim();
-            await LoadSurecTakvimiAsync();
-            if (!IsItirazAcik) return BadRequest("İtiraz süreci dışındasınız.");
-
-
-
             var userId = HttpContext.Session.GetInt32("UserId");
             if (!userId.HasValue) return RedirectToPage("/Login");
+            await LoadSurecTakvimiAsync();
+            if (!IsItirazAcik && !await HasActiveExceptionAsync(userId.Value, "ITIRAZ"))
+                return BadRequest("İtiraz süreci dışındasınız.");
 
             var basvuru = await _context.Basvurular
                 .FirstOrDefaultAsync(b => b.Id == basvuruId && b.KullaniciId == userId.Value);
@@ -1640,6 +1786,8 @@ namespace ATOSIS.Pages
             IsAtddikRole = (selectedRolId == 4);
             IsSekreteryaRole = (selectedRolId == 6 || selectedRolAdi.Contains("Sekreterya", StringComparison.OrdinalIgnoreCase));
             IsAdminRole = (selectedRolId == 5 || selectedRolAdi.Contains("Admin", StringComparison.OrdinalIgnoreCase));
+            IsYetkiliRole = (selectedRolId == 2 || selectedRolAdi.Contains("Yetkili", StringComparison.OrdinalIgnoreCase));
+            IsOversightRole = IsSekreteryaRole || IsAdminRole || IsYetkiliRole;
             IsOversightRole = IsSekreteryaRole || IsAdminRole;
             IsKomisyonRole = selectedRolAdi.Contains("Komisyon") || selectedRolAdi.Contains("Birim") || selectedRolAdi.Contains("Yönetici") || IsOversightRole;
 
@@ -1912,15 +2060,15 @@ namespace ATOSIS.Pages
     bool beyanOnay)
         {
             if (CurrentUserIsOversight()) return RedirectToPage("/Index");
+            var userId = HttpContext.Session.GetInt32("UserId");
+            if (!userId.HasValue) return RedirectToPage("/Login");
             await LoadSurecTakvimiAsync();
-            if (!IsBasvuruAcik)
+            if (!IsBasvuruAcik && !await HasActiveExceptionAsync(userId.Value, "BASVURU"))
             {
                 HataMesaji = "⚠ Başvuru süresi dolmuştur.";
                 await OnGetAsync();
                 return Page();
             }
-            var userId = HttpContext.Session.GetInt32("UserId");
-            if (!userId.HasValue) return RedirectToPage("/Login");
 
             if (!TryParseDecimalFlexible(beyanPuan, out var beyanPuanParsed))
             {
@@ -2057,6 +2205,21 @@ namespace ATOSIS.Pages
                 .FirstOrDefaultAsync(b => b.Id == basvuruId && b.KullaniciId == userId.Value);
 
             if (basvuru == null) return NotFound();
+
+            await LoadSurecTakvimiAsync();
+            bool kisiselDosyaIzni = await HasActiveExceptionAsync(userId.Value, "DOSYA_YUKLEME")
+                                 || await HasActiveExceptionAsync(userId.Value, "BASVURU");
+
+            if (basvuru.DurumId == 5 && !IsBasvuruAcik && !IsBirimIncelemeAcik && !IsAtddikIncelemeAcik && !kisiselDosyaIzni)
+            {
+                TempData["HataMesaji"] = "Dosya yükleme süreniz dolmuştur. Yetkili kişiden ek süre talep ediniz.";
+                return RedirectToPage();
+            }
+            if (basvuru.DurumId == 1 && !IsBasvuruAcik && !kisiselDosyaIzni)
+            {
+                TempData["HataMesaji"] = "Başvuru düzenleme süreniz dolmuştur.";
+                return RedirectToPage();
+            }
 
             var revizeliDosyalar = await _context.BasvuruDosyalari
                 .Where(d => d.BasvurularId == basvuruId && !string.IsNullOrEmpty(d.RevizeNotu))
@@ -2210,6 +2373,12 @@ namespace ATOSIS.Pages
             if (basvuru == null || basvuru.KullaniciId != userId.Value)
             {
                 return new JsonResult(new { success = false, message = "Yetkisiz işlem." });
+            }
+
+            await LoadSurecTakvimiAsync();
+            if (!IsBasvuruAcik && !await HasActiveExceptionAsync(userId.Value, "DOSYA_YUKLEME") && !await HasActiveExceptionAsync(userId.Value, "BASVURU"))
+            {
+                return new JsonResult(new { success = false, message = "Dosya düzenleme süresi dolmuştur." });
             }
 
             _context.Set<BasvuruDosya>().Remove(dosya);
@@ -2780,7 +2949,7 @@ namespace ATOSIS.Pages
             // 2. ROL BAZLI TİP FİLTRELEME: 
             // Mehmet'in veritabanında 10 bildirimi olabilir ama o an hangi roldeyse sadece o role uygun "Tip"leri görmeli.
 
-            if (selectedRolId == 1 || selectedRolId == 2) // STANDART KULLANICI (Öğretim Elemanı)
+            if (selectedRolId == 1) // STANDART KULLANICI (Öğretim Elemanı)
             {
                 // Standart kullanıcı SADECE kendi başvurusunun durum güncellemelerini görür.
                 // Asla "YENI_BASVURU_BIRIM" veya "ITIRAZ_GELDI" gibi komisyon bildirimlerini görmez.

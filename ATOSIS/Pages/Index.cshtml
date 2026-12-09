@@ -203,7 +203,7 @@
                 @* DİĞER TÜM ROLLER (ADMİN, KOMİSYON, HOCA) BURADA *@
                 <li><a onclick="showView('dashboard')" id="link-dashboard" class="active">Genel Bakış</a></li>
 
-                @if (Model.IsAdminRole || Model.IsSekreteryaRole || Model.IsKomisyonRole || Model.IsAtddikRole)
+                @if (Model.IsAdminRole || Model.IsSekreteryaRole || Model.IsYetkiliRole || Model.IsKomisyonRole || Model.IsAtddikRole)
                 {
                     <li><a onclick="showAndFilter('incoming-apps', null, 'incomingAppsTable')" id="link-incoming-apps">Gelen Başvurular</a></li>
 
@@ -250,9 +250,9 @@
                 <h2>Yönetici Paneli</h2>
                 <p>Sekreteryanın tüm işlevlerine ek olarak puan hesaplama katsayılarını (ünvan, indeks, Q, nitelik, faaliyet kategorisi) düzenleyebilir ve kullanıcılara Sekreterya rolü atayabilirsiniz. Başvuru değerlendirme ve oylama salt okunurdur.</p>
             }
-            else if (Model.IsOversightRole)
-            {
-                <h2>Sekreterya Paneli</h2>
+                else if (Model.IsOversightRole)
+                {
+                    <h2>@(Model.IsYetkiliRole ? "Yetkili Kişi Paneli" : "Sekreterya Paneli")</h2>
                 <p>Tüm akademik dönemlerdeki başvuruları, kullanıcıları ve komisyon yapılarını izleyebilir; Yardımcı Bilgiler / Formlar listesine başlık, metin ve isteğe bağlı bağlantı ekleyebilirsiniz. Karar ve oylama işlemleri salt okunurdur.</p>
             }
             else if (Model.IsAtddikRole)
@@ -862,7 +862,7 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
                     <h2>Yeni Akademik Teşvik Başvurusu</h2>
                     <p>Yeni dönem için başvuru dosyanızı ve puan beyanınızı buradan iletebilirsiniz.</p>
                 </div>
-                 @if (!Model.IsBasvuruAcik) 
+                @if (!Model.CanUserBasvuru)
     {
         <div class="alert alert-warning p-5 text-center shadow-sm border-0">
             <i class="bi bi-calendar-x fs-1 d-block mb-3"></i>
@@ -875,6 +875,16 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
     }
     else 
     {
+                    @if (!Model.IsBasvuruAcik && Model.AktifBasvuruIstisnasi != null)
+                    {
+                        <div class="alert alert-success border-0 shadow-sm mb-4">
+                            <i class="bi bi-person-check-fill me-2"></i>
+                            <strong>Kişiye Özel Başvuru İzni Aktif:</strong>
+                            Genel başvuru süresi kapalı olmasına rağmen <strong>@Model.AktifBasvuruIstisnasi.TanimlayanRolAdi</strong> tarafından adınıza
+                            <strong>@Model.AktifBasvuruIstisnasi.BaslangicTarihi.ToString("dd.MM.yyyy HH:mm") – @Model.AktifBasvuruIstisnasi.BitisTarihi.ToString("dd.MM.yyyy HH:mm")</strong>
+                            tarihleri arasında başvuru hakkı tanımlanmıştır. (@Model.AktifBasvuruIstisnasi.Aciklama)
+                        </div>
+                    }
                 <!-- YÖKSİS KART -->
 <div class="card shadow-sm mb-4 border-primary">
     <div class="card-body bg-light d-flex justify-content-between align-items-start flex-wrap gap-3">
@@ -1150,7 +1160,7 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
                                                                         (item.DurumId == 3 && item.SonKararAciklama != null && item.SonKararAciklama.Contains("(ATDDİK)"));
                                             }
 
-                                            @if (Model.IsItirazAcik && nihaiKararVerildi && item.DurumId != 7)
+                                            @if (Model.CanUserItiraz && nihaiKararVerildi && item.DurumId != 7)
                                             {
                                                 <button class="btn shadow-sm fw-bold px-3 w-100 d-inline-flex align-items-center justify-content-center"
         onclick="openObjectionModal('@item.Id', '@item.BasvuruNo')"
@@ -1771,7 +1781,128 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
                         </div>
                     </form>
                 </div>
+
+                <!-- KİŞİYE ÖZEL SÜRE İSTİSNALARI -->
+                <div class="card shadow-sm border-0 rounded-3 overflow-hidden mt-4">
+                    <div class="card-header bg-dark text-white py-3 d-flex justify-content-between align-items-center">
+                        <h5 class="mb-0 small fw-bold text-uppercase">
+                            <i class="bi bi-person-lock me-2"></i>Kişiye Özel Süre İstisnası Tanımla (Başvuru / Dosya Yükleme / İtiraz)
+                        </h5>
+                        <span class="badge bg-info text-dark">Admin · Sekreterya · Yetkili Kişi</span>
+                    </div>
+                    <form method="post" asp-page-handler="AddBireyselIstisna">
+                        @Html.AntiForgeryToken()
+                        <div class="card-body p-4 bg-light">
+                            <div class="row g-3">
+                                <div class="col-md-4">
+                                    <label class="form-label fw-bold small">İstisna Verilecek Kişi</label>
+                                    <select name="targetUserId" class="form-select form-select-sm" required>
+                                        <option value="">-- Personel Seçiniz --</option>
+                                        @foreach (var ku in Model.IstisnaKullaniciListesi)
+                                        {
+                                   
+                                                <option value="@ku.Id">@ku.Ad @ku.Soyad (@(ku.Fakultesi?.FakultesiAdi ?? "-"))</option>
+                                        }
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label class="form-label fw-bold small">İzin Türü</label>
+                                    <select name="islemTuru" class="form-select form-select-sm" required>
+                                        <option value="BASVURU">Yeni Başvuru</option>
+                                        <option value="DOSYA_YUKLEME">Dosya Yükleme</option>
+                                        <option value="ITIRAZ">İtiraz Başvurusu</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-bold small">Başlangıç Tarihi</label>
+                                    <input type="datetime-local" name="baslangicTarihi" class="form-control form-control-sm" value="@DateTime.Now.ToString("yyyy-MM-ddTHH:mm")" required />
+                                </div>
+                                <div class="col-md-3">
+                                    <label class="form-label fw-bold small">Bitiş Tarihi</label>
+                                    <input type="datetime-local" name="bitisTarihi" class="form-control form-control-sm" value="@DateTime.Now.AddDays(2).ToString("yyyy-MM-ddTHH:mm")" required />
+                                </div>
+                                <div class="col-md-9">
+                                    <label class="form-label fw-bold small">Gerekçe / Resmî Not</label>
+                                    <input type="text" name="aciklama" class="form-control form-control-sm" placeholder="Örn: Sağlık raporu / Senato ek süre kararı..." minlength="5" required />
+                                </div>
+                                <div class="col-md-3 d-flex align-items-end">
+                                    <button type="submit" class="btn btn-success btn-sm w-100 fw-bold">
+                                        <i class="bi bi-plus-circle me-1"></i> Kişiye Özel Süre Tanımla
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </form>
+
+                    <div class="table-responsive bg-white">
+                        <table class="table table-sm table-hover mb-0 align-middle" style="font-size:13px;">
+                            <thead class="table-light">
+                                <tr>
+                                    <th class="ps-3">Personel</th>
+                                    <th>İzin Türü</th>
+                                    <th>Tarih Aralığı</th>
+                                    <th>Gerekçe</th>
+                                    <th>Tanımlayan</th>
+                                    <th>Durum</th>
+                                    <th class="text-end pe-3">İşlem</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @if (!Model.BireyselIstisnalar.Any())
+                                {
+                                    <tr><td colspan="7" class="text-center text-muted py-3">Henüz tanımlanmış kişiye özel süre istisnası yok.</td></tr>
+                                }
+                                else
+                                {
+                                    @foreach (var ex in Model.BireyselIstisnalar)
+                                    {
+                                        bool gecerli = ex.AktifMi && DateTime.Now >= ex.BaslangicTarihi && DateTime.Now <= ex.BitisTarihi;
+                                        <tr>
+                                            <td class="ps-3 fw-semibold">@ex.Kullanici?.Ad @ex.Kullanici?.Soyad</td>
+                                            <td><span class="badge bg-primary">@ex.IslemTuru</span></td>
+                                            <td>@ex.BaslangicTarihi.ToString("dd.MM.yyyy HH:mm") - @ex.BitisTarihi.ToString("dd.MM.yyyy HH:mm")</td>
+                                            <td>@ex.Aciklama</td>
+                                            <td>@ex.TanimlayanRolAdi</td>
+                                            <td>
+                                                @if (gecerli)
+                                                {
+                                                    <span class="badge bg-success">Aktif (Geçerli)</span>
+                                                }
+                                                else if (!ex.AktifMi)
+                                                {
+
+                                                    <span class="badge bg-secondary">Pasif</span>
+                                                }
+                                                else
+                                                {
+
+                                                    <span class="badge bg-warning text-dark">Tarih Dışında</span>
+                                                }
+                                            </td>
+                                            <td class="text-end pe-3">
+                                                <form method="post" asp-page-handler="ToggleBireyselIstisna" class="d-inline">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="istisnaId" value="@ex.Id" />
+                                                    <button type="submit" class="btn btn-outline-secondary btn-sm py-0">
+                                                        @(ex.AktifMi ? "Pasif Yap" : "Aktif Yap")
+                                                    </button>
+                                                </form>
+                                                <form method="post" asp-page-handler="DeleteBireyselIstisna" class="d-inline">
+                                                    @Html.AntiForgeryToken()
+                                                    <input type="hidden" name="istisnaId" value="@ex.Id" />
+                                                    <button type="submit" class="btn btn-outline-danger btn-sm py-0"><i class="bi bi-trash"></i></button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    }
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
+
+
         @if (Model.IsAdminRole)
         {
             <div id="view-admin-panel" class="view-section">
@@ -2561,7 +2692,8 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
     forceDashboard: ("@forceDashboard" === "true"),
     isBirimEvrakTeslimAcik: ("@Model.IsBirimEvrakTeslimAcik.ToString().ToLower()" === "true"),
     isBirimIncelemeAcik: ("@Model.IsBirimIncelemeAcik.ToString().ToLower()" === "true"),
-        isBasvuruAcik: ("@Model.IsBasvuruAcik.ToString().ToLower()" === "true"),
+    isBasvuruAcik: ("@Model.CanUserBasvuru.ToString().ToLower()" === "true"),
+        isDosyaYuklemeAcik: ("@Model.CanUserDosyaYukle.ToString().ToLower()" === "true"),
     isAtddikTakvimAcik: ("@Model.IsAtddikIncelemeAcik.ToString().ToLower()" === "true"),
     isItirazTakvimAcik: ("@Model.IsItirazDegerlendirmeAcik.ToString().ToLower()" === "true"),
     notificationsUrl: '?handler=Notifications',

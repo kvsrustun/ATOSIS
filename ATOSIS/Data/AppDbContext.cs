@@ -47,6 +47,7 @@ namespace ATOSIS.Data
         public DbSet<BasvuruHareket> BasvuruHareketleri { get; set; }
         public DbSet<KomisyonDegerlendirme> KomisyonDegerlendirmeleri { get; set; }
         public DbSet<SurecTakvimi> SurecTakvimleri { get; set; }
+        public DbSet<BireyselSureIstisnasi> BireyselSureIstisnalari { get; set; }
 
         // --- KOMİSYONLAR ---
         public DbSet<KomisyonTur> KomisyonTurleri { get; set; }
@@ -307,6 +308,12 @@ namespace ATOSIS.Data
                 .WithMany()
                 .HasForeignKey(b => b.BasvuruId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<BireyselSureIstisnasi>()
+                .HasOne(x => x.Kullanici)
+                .WithMany()
+                .HasForeignKey(x => x.KullaniciId)
+                .OnDelete(DeleteBehavior.Cascade);
 
             // 1. ÜNVANLAR (Seed Data)
             modelBuilder.Entity<Unvan>().HasData(

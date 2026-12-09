@@ -66,6 +66,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     ATOSIS.Data.DbMigration202602Yoksis.Apply(db);
     ATOSIS.Data.DbMigration202606Bildirim.Apply(db);
+    ATOSIS.Data.DbMigration202607BireyselIstisna.Apply(db);
 }
 
 if (!app.Environment.IsDevelopment())

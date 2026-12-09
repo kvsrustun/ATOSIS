@@ -438,6 +438,7 @@ function initializeIndexPage(config) {
 
     // GLOBAL DEĞİŞKENLERİ SET ET
     window.isBasvuruAcik = !!config.isBasvuruAcik;
+    window.isDosyaYuklemeAcik = !!config.isDosyaYuklemeAcik;
     window.isKomisyon = !!config.isKomisyon;
     window.isKomisyonBaskani = !!isKomisyonBaskani;
     window.isAtddik = !!isAtddik;
@@ -1242,9 +1243,9 @@ function openUserModal(id) {
 
             renderUserFilesWithNotes(data.dosyalar, 'userFilesList', false, isItemBasedRevision);
 
-            const canUserEditSelf = window.isBasvuruAcik && data.durumId === 1;
-
-            if (data.durumId === 5 || canUserEditSelf) {
+            const canUserEditSelf = (window.isBasvuruAcik || window.isDosyaYuklemeAcik) && data.durumId === 1;
+            const canUserEditRevise = data.durumId === 5 && (window.isBasvuruAcik || window.isDosyaYuklemeAcik);
+            if (canUserEditRevise || canUserEditSelf) {
                 if (editTabLi) editTabLi.style.display = 'block';
                 if (resubmitInfoBox && resubmitTargetText) {
                     resubmitInfoBox.classList.remove('d-none');
