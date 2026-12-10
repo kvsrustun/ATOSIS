@@ -886,36 +886,73 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
                         </div>
                     }
                 <!-- YÖKSİS KART -->
-<div class="card shadow-sm mb-4 border-primary">
-    <div class="card-body bg-light d-flex justify-content-between align-items-start flex-wrap gap-3">
-        <div class="flex-grow-1">
-            <h6 class="mb-1 fw-bold text-primary">
-                <i class="bi bi-cloud-download me-2"></i>YÖK Akademik Otomatik Veri Çekme
-            </h6>
-            <p class="small text-muted mb-2">
-                Ad Soyad girerek YÖK Akademik'teki faaliyetlerinizi çekebilirsiniz. İlk başarılı çekim veritabanında saklanır;
-                <strong>Yeniden güncelle</strong> ile YÖK'ten tekrar çekilir.
-            </p>
-            <div class="input-group input-group-sm" style="max-width: 520px;">
-                <input type="text" id="yoksisAdSoyadInput" class="form-control"
-                       placeholder="Ad Soyad "
-                       value="@Model.UserName" />
-                <button type="button" class="btn btn-primary" onclick="fetchYoksisData(false)">
-                    <i class="bi bi-cloud-download me-1"></i> Verileri Getir
-                </button>
-                <button type="button" class="btn btn-outline-primary" title="YÖK'ten yeniden çeker ve önbelleği günceller"
-                        onclick="fetchYoksisData(true)">
-                    <i class="bi bi-arrow-clockwise me-1"></i> Yeniden güncelle
-                </button>
-            </div>
-            <div class="form-text mt-1">
-                <i class="bi bi-info-circle me-1"></i>
-                Giresun Üniversitesi personeline ait YÖK Akademik profili aranır.
-            </div>
-        </div>
-    </div>
-</div>
+                    <!-- YÖKSİS MADDE BAZLI BAŞVURU VE KANIT SİSTEMİ -->
+                    <div class="card shadow-sm mb-4 border-primary">
+                        <div class="card-header bg-light d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <div>
+                                <h6 class="mb-0 fw-bold text-primary">
+                                    <i class="bi bi-cloud-download me-2"></i>YÖK Akademik (YÖKSİS) Madde Bazlı Veri Çekme
+                                </h6>
+                                <small class="text-muted">İlgili maddenin sağındaki butondan sadece o maddeye ait yayınları çekip ayrı kanıt PDF indirebilirsiniz.</small>
+                            </div>
+                            <div class="input-group input-group-sm" style="max-width: 420px;">
+                                <input type="text" id="yoksisAdSoyadInput" class="form-control"
+                                       placeholder="Ad Soyad" value="@Model.UserName" />
+                                <button type="button" class="btn btn-outline-primary"
+                                        title="YÖK'ten yeniden çeker ve önbelleği günceller"
+                                        onclick="yenileYoksisOnbellek()">
+                                    <i class="bi bi-arrow-clockwise me-1"></i> Yeniden güncelle
+                                </button>
+                            </div>
+                        </div>
 
+                        <div class="card-body p-0">
+                            <div class="list-group list-group-flush" id="yoksisMaddelerContainer">
+                                @{
+                                    var maddeler = new[]
+                                    {
+                                    new { Kod = "YAYIN_1", No = 1, Baslik = "SCI, SCI-Expanded, SSCI ve AHCI kapsamındaki dergilerde yayımlanmış araştırma makalesi", Yoksis = true },
+                                    new { Kod = "YAYIN_2", No = 2, Baslik = "SCI, SCI-Expanded, SSCI ve AHCI kapsamındaki dergilerde yayımlanmış derleme makale (müstakil yayımlanmış olma şartıyla editöre mektup, yorum, vaka takdimi, teknik not, araştırma notu ve kitap eleştirisi)", Yoksis = true },
+                                    new { Kod = "YAYIN_3", No = 3, Baslik = "Alan endeksleri (ÜAK tarafından tanımlanan alanlar için) kapsamındaki dergilerde yayımlanmış araştırma makalesi", Yoksis = true },
+                                    new { Kod = "YAYIN_4", No = 4, Baslik = "Diğer uluslararası hakemli dergilerde yayımlanmış araştırma makalesi", Yoksis = true },
+                                    new { Kod = "YAYIN_5", No = 5, Baslik = "ULAKBİM TR Dizin tarafından taranan ulusal hakemli dergilerde yayımlanmış araştırma makalesi", Yoksis = true },
+                                    new { Kod = "YAYIN_6", No = 6, Baslik = "SCI, SCI-Expanded, SSCI ve AHCI kapsamındaki dergilerde editörlük", Yoksis = true },
+                                    new { Kod = "YAYIN_7", No = 7, Baslik = "Alan endeksleri (ÜAK tarafından tanımlanan alanlar için) kapsamındaki dergilerde editörlük", Yoksis = false },
+                                    new { Kod = "YAYIN_8", No = 8, Baslik = "Diğer uluslararası hakemli dergilerde editörlük", Yoksis = false },
+                                    new { Kod = "YAYIN_9", No = 9, Baslik = "ULAKBİM TR Dizin tarafından taranan ulusal hakemli dergilerde editörlük", Yoksis = false }
+                                };
+                                }
+                                @foreach (var m in maddeler)
+                                {
+                                    <div class="list-group-item p-3">
+                                        <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap">
+                                            <div class="fw-semibold" style="flex: 1; font-size: 0.92rem;">
+                                                @m.No. @m.Baslik
+                                            </div>
+                                            <div class="flex-shrink-0">
+                                                @if (m.Yoksis)
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-outline-success"
+                                                            onclick="openYoksisMaddeModal('@m.Kod', '@m.No. @m.Baslik.Replace("'", "\\'")', false)">
+                                                        <i class="bi bi-arrow-left-right me-1"></i> Yöksisten Makale Çek
+                                                    </button>
+                                                }
+                                                else
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                                                            onclick="ekleManuelMadde('@m.Kod', '@m.No. @m.Baslik.Replace("'", "\\'")')">
+                                                        <i class="bi bi-plus-lg me-1"></i> Ekle
+                                                    </button>
+                                                }
+                                            </div>
+                                        </div>
+                                        <!-- Bu maddenin altına eklenen yayın kartları buraya düşecek -->
+                                        <div id="maddeList_@m.Kod" class="mt-2 d-flex flex-column gap-2"></div>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </div>
                 <div id="yoksisArea" style="display:none;" class="mb-4 animate__animated animate__fadeIn">
                     <div class="table-responsive shadow-sm rounded border">
                         <table class="table table-hover table-sm mb-0 bg-white">
@@ -2671,7 +2708,9 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
     @Html.AntiForgeryToken()
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-<script src="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/js/tom-select.complete.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/js/tom-select.complete.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pdfmake@0.2.7/build/pdfmake.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pdfmake@0.2.7/build/vfs_fonts.js"></script>
     <script src="~/js/site.js"></script>
     <script>
     document.addEventListener('DOMContentLoaded', function() {
@@ -2767,33 +2806,77 @@ else if (Model.IsKomisyonRole || Model.IsOversightRole)
         }); 
 
 
-        // fetchYoksisData fonksiyonunu TAMAMEN DEĞİŞTİR:
-async function fetchYoksisData(forceRefresh) {
-    const adSoyad = document.getElementById('yoksisAdSoyadInput')?.value?.trim();
+let yoksisAktifMaddeKod = '';
+let yoksisAktifMaddeBaslik = '';
+let yoksisModalItems = [];
+let yoksisArastirmaciAdi = '';
+const yoksisMaddeKartlari = {};
 
+async function yenileYoksisOnbellek() {
+    const adSoyad = document.getElementById('yoksisAdSoyadInput')?.value?.trim();
     if (!adSoyad || adSoyad.length < 3) {
         Swal.fire('Uyarı', 'Lütfen en az 3 karakter içeren bir Ad Soyad giriniz.', 'warning');
         return;
     }
 
-    const loadingTitle = forceRefresh ? 'YÖK\'ten yenileniyor...' : 'YÖK Akademik\'e bağlanılıyor...';
-    const loadingHtml = forceRefresh
-        ? `<b>${adSoyad}</b> için veriler YÖK\'ten tekrar çekiliyor ve kaydediliyor.<br>
-           <small class="text-muted">Bu işlem 20-40 saniye sürebilir.</small>`
-        : `<b>${adSoyad}</b> için faaliyetler yükleniyor (önbellek varsa anında gelir).<br>
-           <small class="text-muted">İlk kez çekimde 20-40 saniye sürebilir.</small>`;
+    Swal.fire({
+        title: 'YÖK\'ten yenileniyor...',
+        html: `<b>${escHtml(adSoyad)}</b> için veriler YÖK Akademik'ten tekrar çekiliyor.<br><small class="text-muted">20-40 saniye sürebilir.</small>`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const formData = new FormData();
+        formData.append('yoksisAdSoyad', adSoyad);
+        formData.append('yoksisForceRefresh', 'true');
+        formData.append('__RequestVerificationToken',
+            document.querySelector('input[name="__RequestVerificationToken"]').value);
+
+        const response = await fetch('?handler=FetchYoksisData', { method: 'POST', body: formData });
+        const result = await response.json();
+        Swal.close();
+
+        if (!result.success) {
+            Swal.fire('Hata', result.message || 'Veri alınamadı.', 'error');
+            return;
+        }
+
+        Swal.fire({
+            icon: 'success',
+            title: 'Güncellendi',
+            text: `${result.data?.length || 0} faaliyet önbelleğe kaydedildi. Artık maddelerin yanındaki butonlardan çekebilirsiniz.`,
+            timer: 2500,
+            showConfirmButton: false
+        });
+    } catch (e) {
+        Swal.close();
+        Swal.fire('Hata', 'Sunucu bağlantısında sorun oluştu.', 'error');
+    }
+}
+
+async function openYoksisMaddeModal(maddeKod, maddeBaslik, forceRefresh) {
+    const adSoyad = document.getElementById('yoksisAdSoyadInput')?.value?.trim();
+    if (!adSoyad || adSoyad.length < 3) {
+        Swal.fire('Uyarı', 'Lütfen üst kutudan en az 3 karakter içeren Ad Soyad giriniz.', 'warning');
+        return;
+    }
+
+    yoksisAktifMaddeKod = maddeKod;
+    yoksisAktifMaddeBaslik = maddeBaslik;
 
     Swal.fire({
-        title: loadingTitle,
-        html: loadingHtml,
+        title: 'YÖKSİS Kayıtları Getiriliyor...',
+        html: `<b>${escHtml(maddeKod)}</b> için uygun faaliyetler sorgulanıyor...`,
         allowOutsideClick: false,
-        didOpen: () => { Swal.showLoading(); }
+        didOpen: () => Swal.showLoading()
     });
 
     try {
         const formData = new FormData();
         formData.append('yoksisAdSoyad', adSoyad);
         formData.append('yoksisForceRefresh', forceRefresh ? 'true' : 'false');
+        formData.append('maddeKodu', maddeKod);
         formData.append('__RequestVerificationToken',
             document.querySelector('input[name="__RequestVerificationToken"]').value);
 
@@ -2801,83 +2884,224 @@ async function fetchYoksisData(forceRefresh) {
             method: 'POST',
             body: formData
         });
-
         const result = await response.json();
         Swal.close();
 
         if (!result.success) {
-            Swal.fire({
-                icon: 'error',
-                title: 'Veri Alınamadı',
-                html: result.message || 'YÖK Akademik\'ten veri çekilemedi.',
-                footer: '<small>Adı farklı yazılmış olabilir, lütfen tam ad-soyadı giriniz.</small>'
-            });
+            Swal.fire('Veri Alınamadı', result.message || 'YÖK Akademik verisi çekilemedi.', 'error');
             return;
         }
 
-        if (!result.data || result.data.length === 0) {
-            Swal.fire({
-                icon: 'info',
-                title: 'Faaliyet Bulunamadı',
-                text: `${result.arastirmaciAdi || adSoyad} için YÖK Akademik'te kayıtlı faaliyet bulunamadı.`
-            });
-            return;
-        }
+        yoksisModalItems = result.data || [];
+        yoksisArastirmaciAdi = result.arastirmaciAdi || adSoyad;
 
-        // Tabloyu doldur
-        const tbody = document.getElementById('yoksisTableBody');
+        document.getElementById('yoksisMaddeModalTitle').innerText = maddeBaslik;
+        const tbody = document.getElementById('yoksisMaddeModalBody');
         tbody.innerHTML = '';
 
-        result.data.forEach(item => {
-            const badgeColor = {
-                'Makale': 'primary',
-                'Bildiri': 'info',
-                'Kitap': 'success',
-                'Kitap Bölümü': 'success',
-                'Proje': 'warning',
-                'Atıf': 'secondary'
-            }[item.tur] || 'dark';
-
-            tbody.innerHTML += `
+        if (yoksisModalItems.length === 0) {
+            tbody.innerHTML = `
                 <tr>
-                    <td><span class="badge bg-${badgeColor}">${escHtml(item.tur)}</span></td>
-                    <td style="font-size: 12px; max-width: 300px;">
-                        <div class="fw-semibold">${escHtml(item.ad)}</div>
-                        ${item.detay ? `<small class="text-muted">${escHtml(item.detay)}</small>` : ''}
-                    </td>
-                    <td>${escHtml(item.tarih)}</td>
-                    <td class="fw-bold text-primary">
-                        ${item.puan > 0 ? item.puan.toFixed(2) : '<span class="text-muted">—</span>'}
-                    </td>
-                    <td class="text-center">
-                        ${item.puan > 0
-                            ? `<button type="button" class="btn btn-sm btn-outline-success py-0"
-                                onclick="aktarYoksisPuan(${item.puan}, '${escHtml(item.ad).replace(/'/g,"\\'")}')">
-                                <i class="bi bi-plus-lg"></i> Aktar
-                               </button>`
-                            : `<span class="text-muted small">Manuel hesapla</span>`}
+                    <td colspan="4" class="text-center text-muted py-4">
+                        Bu maddeye uygun YÖKSİS kaydı bulunamadı.
+                        <div class="mt-2 small">Not: Yeni güncelleme yaptıysanız önce üstteki <b>Yeniden güncelle</b> butonuna basınız.</div>
                     </td>
                 </tr>`;
-        });
+        } else {
+            yoksisModalItems.forEach((item, idx) => {
+                tbody.innerHTML += `
+                    <tr>
+                        <td style="font-size: 13px;">
+                            <div class="fw-semibold">${escHtml(item.ad)}</div>
+                            ${item.detay ? `<small class="text-muted">${escHtml(item.detay)}</small>` : ''}
+                        </td>
+                        <td>${escHtml(item.tarih)}</td>
+                        <td class="text-nowrap">${item.kisiSayisi || 1} / ${item.yazarSirasi || 1}</td>
+                        <td class="text-end text-nowrap">
+                            <button type="button" class="btn btn-sm btn-outline-danger me-1"
+                                    onclick="indirYoksisModalPdf(${idx})">
+                                <i class="bi bi-file-earmark-pdf"></i> PDF İndir
+                            </button>
+                            <button type="button" class="btn btn-sm btn-success"
+                                    onclick="secVeMaddeyeEkle(${idx})">
+                                <i class="bi bi-plus-lg"></i> Ekle
+                            </button>
+                        </td>
+                    </tr>`;
+            });
+        }
 
-        document.getElementById('yoksisArea').style.display = 'block';
-
-        const toplamPuan = result.data.reduce((s, x) => s + (x.puan || 0), 0);
-        const okTitle = result.fromCache ? 'Kayıtlı veriler gösterildi' : 'Veriler YÖK\'ten alındı';
-        Swal.fire({
-            icon: 'success',
-            title: okTitle,
-            html: `<b>${result.arastirmaciAdi || adSoyad}</b> için <b>${result.data.length}</b> faaliyet.<br>
-                   Toplam tahmini puan: <b class="text-primary">${toplamPuan.toFixed(2)}</b>`,
-            timer: 3000,
-            showConfirmButton: false
-        });
-
+        const modalEl = document.getElementById('yoksisMaddeModal');
+        let modal = bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl);
+        modal.show();
     } catch (error) {
         Swal.close();
         Swal.fire('Hata', 'Sunucu bağlantısında sorun oluştu.', 'error');
         console.error(error);
     }
+}
+
+function secVeMaddeyeEkle(idx) {
+    const item = yoksisModalItems[idx];
+    if (!item) return;
+
+    if (!yoksisMaddeKartlari[yoksisAktifMaddeKod]) {
+        yoksisMaddeKartlari[yoksisAktifMaddeKod] = [];
+    }
+    yoksisMaddeKartlari[yoksisAktifMaddeKod].push({
+        tur: item.tur,
+        ad: item.ad,
+        tarih: item.tarih,
+        detay: item.detay,
+        puan: item.puan || 0,
+        kisiSayisi: item.kisiSayisi || 1,
+        yazarSirasi: item.yazarSirasi || 1
+    });
+
+    renderMaddeKartlari(yoksisAktifMaddeKod);
+    Swal.fire({ icon: 'success', title: 'Maddeye Eklendi', text: item.ad, timer: 1400, showConfirmButton: false });
+}
+
+async function ekleManuelMadde(maddeKod, maddeBaslik) {
+    const { value: formValues } = await Swal.fire({
+        title: 'Manuel Faaliyet Ekle',
+        html: `
+            <div class="text-start small text-muted mb-2">${escHtml(maddeBaslik)}</div>
+            <input id="swalAd" class="form-control mb-2" placeholder="Yayın / Faaliyet Adı">
+            <div class="row g-2">
+                <div class="col-4"><input id="swalYil" type="number" class="form-control" placeholder="Yıl" value="2025"></div>
+                <div class="col-4"><input id="swalSayi" type="number" class="form-control" placeholder="Sayı" value="1"></div>
+                <div class="col-4"><input id="swalSira" type="number" class="form-control" placeholder="Sıra" value="1"></div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Ekle',
+        cancelButtonText: 'İptal',
+        preConfirm: () => {
+            const ad = document.getElementById('swalAd').value.trim();
+            if (!ad) {
+                Swal.showValidationMessage('Faaliyet adı zorunludur');
+                return false;
+            }
+            return {
+                tur: 'Editörlük',
+                ad: ad,
+                tarih: document.getElementById('swalYil').value || '-',
+                detay: maddeBaslik,
+                puan: 0,
+                kisiSayisi: parseInt(document.getElementById('swalSayi').value) || 1,
+                yazarSirasi: parseInt(document.getElementById('swalSira').value) || 1
+            };
+        }
+    });
+
+    if (formValues) {
+        if (!yoksisMaddeKartlari[maddeKod]) yoksisMaddeKartlari[maddeKod] = [];
+        yoksisMaddeKartlari[maddeKod].push(formValues);
+        renderMaddeKartlari(maddeKod);
+    }
+}
+
+function renderMaddeKartlari(maddeKod) {
+    const container = document.getElementById('maddeList_' + maddeKod);
+    if (!container) return;
+    const liste = yoksisMaddeKartlari[maddeKod] || [];
+
+    container.innerHTML = liste.map((k, i) => `
+        <div class="border rounded p-3 bg-light d-flex justify-content-between align-items-start gap-3">
+            <div>
+                <div class="fw-bold text-dark" style="font-size: 0.9rem;">
+                    ${i + 1}. Puan: ${Number(k.puan || 0).toFixed(2)}
+                </div>
+                <div class="small text-muted">Sayı/Sıra: / ${k.kisiSayisi} / ${k.yazarSirasi} | Yıl: ${escHtml(k.tarih)}</div>
+                <div class="mt-1 fw-semibold" style="font-size: 0.9rem;">${escHtml(k.ad)}</div>
+                ${k.detay ? `<div class="small text-muted">${escHtml(k.detay)}</div>` : ''}
+            </div>
+            <div class="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+                <span class="badge bg-info text-dark">Hazırlandı</span>
+                <div class="dropdown">
+                    <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                        İşlemler
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end">
+                        <li>
+                            <a class="dropdown-item" href="javascript:void(0)" onclick="indirEkliKartPdf('${maddeKod}', ${i})">
+                                <i class="bi bi-file-earmark-pdf text-danger me-1"></i> Kanıt PDF İndir
+                            </a>
+                        </li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="javascript:void(0)" onclick="silMaddeKarti('${maddeKod}', ${i})">
+                                <i class="bi bi-trash me-1"></i> Kaldır
+                            </a>
+                        </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    `).join('');
+}
+
+function silMaddeKarti(maddeKod, index) {
+    if (!yoksisMaddeKartlari[maddeKod]) return;
+    yoksisMaddeKartlari[maddeKod].splice(index, 1);
+    renderMaddeKartlari(maddeKod);
+}
+
+function indirYoksisModalPdf(idx) {
+    const item = yoksisModalItems[idx];
+    if (item) olusturVeIndirKanitPdf(item, yoksisAktifMaddeBaslik, idx + 1);
+}
+
+function indirEkliKartPdf(maddeKod, idx) {
+    const item = (yoksisMaddeKartlari[maddeKod] || [])[idx];
+    if (item) olusturVeIndirKanitPdf(item, maddeKod, idx + 1);
+}
+
+function sanitizePdfFileName(text) {
+    const trMap = { 'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U', 'ş': 's', 'Ş': 'S', 'ı': 'i', 'İ': 'I', 'ö': 'o', 'Ö': 'O', 'ç': 'c', 'Ç': 'C' };
+    return String(text || 'faaliyet')
+        .replace(/[ğĞüÜşŞıİöÖçÇ]/g, ch => trMap[ch] || ch)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 45) || 'faaliyet';
+}
+
+function olusturVeIndirKanitPdf(item, maddeBaslik, sira) {
+    if (typeof pdfMake === 'undefined') {
+        Swal.fire('Hata', 'PDF kütüphanesi yüklenemedi.', 'error');
+        return;
+    }
+
+    const arastirmaci = yoksisArastirmaciAdi || document.getElementById('yoksisAdSoyadInput')?.value?.trim() || '-';
+    const detaySatirlari = item.detay ? item.detay.split('|').map(x => x.trim()).filter(Boolean) : [];
+
+    const docDefinition = {
+        pageSize: 'A4',
+        pageMargins: [40, 45, 40, 45],
+        content: [
+            { text: 'GİRESUN ÜNİVERSİTESİ - ATOSİS', fontSize: 11, bold: true, color: '#1e3c72', alignment: 'center' },
+            { text: 'YÖK AKADEMİK FAALİYET KANIT BELGESİ', fontSize: 14, bold: true, alignment: 'center', margin: [0, 4, 0, 14] },
+            {
+                table: {
+                    widths: [135, '*'],
+                    body: [
+                        [{ text: 'Araştırmacı', bold: true }, arastirmaci],
+                        [{ text: 'Başvuru Maddesi', bold: true }, maddeBaslik || item.maddeKodu || '-'],
+                        [{ text: 'Faaliyet Türü', bold: true }, item.tur || '-'],
+                        [{ text: 'Faaliyet Adı', bold: true }, { text: item.ad || '-', bold: true }],
+                        [{ text: 'Yıl / Sayı-Sıra', bold: true }, `${item.tarih || '-'}  |  Sayı/Sıra: ${item.kisiSayisi || 1} / ${item.yazarSirasi || 1}`],
+                        [{ text: 'Detay Bilgileri', bold: true }, detaySatirlari.length ? { ul: detaySatirlari } : '-'],
+                        [{ text: 'Oluşturma Tarihi', bold: true }, new Date().toLocaleString('tr-TR')]
+                    ]
+                },
+                layout: 'lightHorizontalLines'
+            }
+        ],
+        defaultStyle: { font: 'Roboto', fontSize: 10 }
+    };
+
+    const dosyaAdi = `Kanit_${String(sira).padStart(2, '0')}_${sanitizePdfFileName(item.ad)}_${sanitizePdfFileName(item.tarih)}.pdf`;
+    pdfMake.createPdf(docDefinition).download(dosyaAdi);
 }
 
 function escHtml(str) {
@@ -2889,20 +3113,118 @@ function escHtml(str) {
         .replace(/"/g, '&quot;');
 }
 
-        function aktarYoksisPuan(puan, ad) {
-            const beyanInput = document.querySelector('input[name="beyanPuan"]');
-            if(beyanInput) {
-                let mevcutPuan = parseFloat(beyanInput.value) || 0;
-                beyanInput.value = (mevcutPuan + puan).toFixed(2);
+        function sanitizePdfFileName(text) {
+            const trMap = {
+                'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U',
+                'ş': 's', 'Ş': 'S', 'ı': 'i', 'İ': 'I',
+                'ö': 'o', 'Ö': 'O', 'ç': 'c', 'Ç': 'C'
+            };
+            return String(text || 'faaliyet')
+                .replace(/[ğĞüÜşŞıİöÖçÇ]/g, ch => trMap[ch] || ch)
+                .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                .replace(/^_+|_+$/g, '')
+                .slice(0, 45) || 'faaliyet';
+        }
 
-                Swal.fire({
-                    icon: 'success',
-                    title: 'Puan Eklendi',
-                    text: ad + ' faaliyetine ait puan toplam beyanınıza eklendi.',
-                    timer: 2000,
-                    showConfirmButton: false
-                });
+        function aktarYoksisPdf(index) {
+            const item = yoksisSonuclar[index];
+            if (!item) {
+                Swal.fire('Hata', 'Faaliyet verisi bulunamadı.', 'error');
+                return;
             }
+
+            if (typeof pdfMake === 'undefined') {
+                Swal.fire('Hata', 'PDF kütüphanesi yüklenemedi. Sayfayı yenileyip tekrar deneyin.', 'error');
+                return;
+            }
+
+            const arastirmaci = yoksisArastirmaciAdi || document.getElementById('yoksisAdSoyadInput')?.value?.trim() || '-';
+            const olusturmaTarihi = new Date().toLocaleString('tr-TR');
+            const detaySatirlari = item.detay
+                ? item.detay.split('|').map(x => x.trim()).filter(Boolean)
+                : [];
+
+            const docDefinition = {
+                pageSize: 'A4',
+                pageMargins: [40, 45, 40, 45],
+                content: [
+                    {
+                        text: 'GİRESUN ÜNİVERSİTESİ - ATOSİS',
+                        style: 'ustBaslik',
+                        alignment: 'center'
+                    },
+                    {
+                        text: 'YÖK AKADEMİK (YÖKSİS) FAALİYET KANIT BELGESİ',
+                        style: 'anaBaslik',
+                        alignment: 'center',
+                        margin: [0, 4, 0, 16]
+                    },
+                    {
+                        canvas: [{ type: 'line', x1: 0, y1: 0, x2: 515, y2: 0, lineWidth: 1.5, lineColor: '#1e3c72' }],
+                        margin: [0, 0, 0, 16]
+                    },
+                    {
+                        table: {
+                            widths: [140, '*'],
+                            body: [
+                                [{ text: 'Araştırmacı Adı Soyadı', style: 'etiket' }, { text: arastirmaci, style: 'deger' }],
+                                [{ text: 'Faaliyet Türü', style: 'etiket' }, { text: item.tur || '-', style: 'deger' }],
+                                [{ text: 'Faaliyet Adı / Başlık', style: 'etiket' }, { text: item.ad || '-', style: 'deger', bold: true }],
+                                [{ text: 'Yıl / Tarih', style: 'etiket' }, { text: item.tarih || '-', style: 'deger' }],
+                                [
+                                    { text: 'Detay Bilgileri', style: 'etiket' },
+                                    detaySatirlari.length > 0
+                                        ? { ul: detaySatirlari, style: 'deger' }
+                                        : { text: '-', style: 'deger' }
+                                ],
+                                [{ text: 'Belge Oluşturma Tarihi', style: 'etiket' }, { text: olusturmaTarihi, style: 'deger' }]
+                            ]
+                        },
+                        layout: {
+                            fillColor: function (rowIndex) {
+                                return rowIndex % 2 === 0 ? '#f8f9fa' : null;
+                            },
+                            hLineColor: function () { return '#dee2e6'; },
+                            vLineColor: function () { return '#dee2e6'; },
+                            paddingTop: function () { return 8; },
+                            paddingBottom: function () { return 8; },
+                            paddingLeft: function () { return 8; },
+                            paddingRight: function () { return 8; }
+                        }
+                    },
+                    {
+                        text: 'Not: Bu belge, ATOSİS üzerinden YÖK Akademik (YÖKSİS) profilinden çekilen faaliyet kaydı esas alınarak başvuru kanıt dosyası olarak oluşturulmuştur.',
+                        style: 'dipnot',
+                        margin: [0, 20, 0, 0]
+                    }
+                ],
+                styles: {
+                    ustBaslik: { fontSize: 11, bold: true, color: '#1e3c72' },
+                    anaBaslik: { fontSize: 14, bold: true, color: '#212529' },
+                    etiket: { fontSize: 10, bold: true, color: '#1e3c72' },
+                    deger: { fontSize: 10, color: '#212529' },
+                    dipnot: { fontSize: 9, italics: true, color: '#6c757d' }
+                },
+                defaultStyle: {
+                    font: 'Roboto'
+                }
+            };
+
+            const siraNo = String(index + 1).padStart(2, '0');
+            const turSlug = sanitizePdfFileName(item.tur);
+            const adSlug = sanitizePdfFileName(item.ad);
+            const tarihSlug = sanitizePdfFileName(item.tarih);
+            const dosyaAdi = `Kanit_${siraNo}_${turSlug}_${adSlug}_${tarihSlug}.pdf`;
+
+            pdfMake.createPdf(docDefinition).download(dosyaAdi);
+
+            Swal.fire({
+                icon: 'success',
+                title: 'Kanıt PDF İndirildi',
+                html: `<b>${escHtml(dosyaAdi)}</b> oluşturuldu.<br><small class="text-muted">İndirilen dosyayı aşağıdaki "Başvuru Dosyaları / Kanıtlar" alanına yükleyebilirsiniz.</small>`,
+                timer: 2500,
+                showConfirmButton: false
+            });
         }
 function checkStatusAndOpenModal(id, statusId) {
     const isBirimTakvimAcik = @(Model.IsBirimIncelemeAcik.ToString().ToLower());
@@ -2970,7 +3292,35 @@ function checkStatusAndOpenModal(id, statusId) {
             </div>
         </div>
     </div>
-
+    <!-- YÖKSİS MADDE SEÇİM MODALI -->
+    <div class="modal fade" id="yoksisMaddeModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header bg-primary text-white">
+                    <h6 class="modal-title fw-bold" id="yoksisMaddeModalTitle">YÖKSİS Kayıtları</h6>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-0">
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Faaliyet Adı / Detay</th>
+                                    <th>Yıl</th>
+                                    <th>Sayı / Sıra</th>
+                                    <th class="text-end">İşlem</th>
+                                </tr>
+                            </thead>
+                            <tbody id="yoksisMaddeModalBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Kapat</button>
+                </div>
+            </div>
+        </div>
+    </div>
 
 </body>
 </html>

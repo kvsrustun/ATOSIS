@@ -3413,9 +3413,9 @@ namespace ATOSIS.Pages
         }
 
         public async Task<IActionResult> OnPostFetchYoksisDataAsync(
-
-    [FromForm] string yoksisAdSoyad,
-    [FromForm] string? yoksisForceRefresh)
+            [FromForm] string yoksisAdSoyad,
+            [FromForm] string? yoksisForceRefresh,
+            [FromForm] string? maddeKodu)
         {
             yoksisAdSoyad = (yoksisAdSoyad ?? "").Trim();
 

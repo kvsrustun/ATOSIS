@@ -431,16 +431,30 @@ namespace ATOSIS.Services
                 string birlesik = $"{ad} {detay} {editorAdi} {bolumAdi}";
                 decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync(kategoriTur, birlesik, yil, unvanId);
 
+                string maddeKodu = (kategoriTur == "Makale" || kategoriTur == "Editörlük")
+                    ? BelirleYayinMaddeKodu(yayinTuruAdi, endeksAdi, kapsam)
+                    : Norm(kategoriTur).Replace(" ", "_");
+
+                int kisiSayisi = string.IsNullOrWhiteSpace(yazarAdi)
+                    ? 1
+                    : yazarAdi.Split(',', StringSplitOptions.RemoveEmptyEntries).Length;
+
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = kategoriTur,
                     Ad = ad,
                     Tarih = yil?.ToString() ?? yilStr,
                     Detay = detay,
-                    Puan = puan
+                    Puan = puan,
+                    MaddeKodu = maddeKodu,
+                    KisiSayisi = kisiSayisi > 0 ? kisiSayisi : 1,
+                    YazarSirasi = 1
                 });
             }
         }
+
+        // 4. TASARIM & 5. SERGİ
+
 
         // 4. TASARIM & 5. SERGİ
         private async Task CekSanatsalFaaliyetlerAsync(
@@ -761,6 +775,47 @@ namespace ATOSIS.Services
 
             var m = Regex.Match(text, @"\b(19|20)\d{2}\b");
             return m.Success && int.TryParse(m.Value, out int y) ? y : null;
+        }
+
+        private static string BelirleYayinMaddeKodu(string yayinTuruAdi, string endeksAdi, string kapsam)
+        {
+            string tur = Norm(yayinTuruAdi);
+            string endeks = Norm(endeksAdi);
+            bool uluslararasi = kapsam == "1";
+
+            bool sciSsciAhci = Regex.IsMatch(endeks, @"\bSCI\b")
+                || endeks.Contains("SCI-EXPANDED")
+                || endeks.Contains("SCI-E")
+                || endeks.Contains("SCIE")
+                || endeks.Contains("SSCI")
+                || endeks.Contains("AHCI");
+
+            bool alanEndeks = endeks.Contains("ALAN")
+                || endeks.Contains("SCOPUS")
+                || endeks.Contains("ESCI");
+
+            bool ulakbim = endeks.Contains("ULAKBIM") || endeks.Contains("TR DIZIN");
+
+            if (tur.Contains("EDITOR"))
+            {
+                if (sciSsciAhci) return "YAYIN_6";
+                if (alanEndeks) return "YAYIN_7";
+                if (uluslararasi) return "YAYIN_8";
+                if (ulakbim) return "YAYIN_9";
+                return "YAYIN_8";
+            }
+
+            if (tur.Contains("DERLEME") || tur.Contains("TEKNIK NOT") || tur.Contains("VAKA") || tur.Contains("MEKTUP") || tur.Contains("KITAP ELESTIRISI"))
+            {
+                if (sciSsciAhci) return "YAYIN_2";
+            }
+
+            if (sciSsciAhci) return "YAYIN_1";
+            if (alanEndeks) return "YAYIN_3";
+            if (ulakbim) return "YAYIN_5";
+            if (uluslararasi) return "YAYIN_4";
+
+            return "YAYIN_4";
         }
     }
 }
