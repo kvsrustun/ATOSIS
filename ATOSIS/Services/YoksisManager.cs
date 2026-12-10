@@ -1,11 +1,13 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using ATOSIS.Models.Dtos;
 using Microsoft.Extensions.Logging;
-using Microsoft.Playwright;
 
 namespace ATOSIS.Services
 {
@@ -29,31 +31,68 @@ namespace ATOSIS.Services
     {
         private readonly ILogger<YoksisManager> _logger;
         private readonly IAcademicPointService _academic;
-        private const string BASE_URL = "https://akademik.yok.gov.tr/AkademikArama";
 
-        public YoksisManager(ILogger<YoksisManager> logger, IAcademicPointService academic)
+        private const string BASE_URL = "https://akademik.yok.gov.tr";
+
+        private static readonly HttpClient _http = CreateHttpClient();
+
+        private static readonly string[] HaricOdulAnahtarlari =
+        {
+            "TESVIK",
+            "TESEKKUR",
+            "BASARI BELGESI",
+            "PLAKET",
+            "BURS",
+            "ONUR BELGESI",
+            "HIZMET BELGESI"
+        };
+
+        public YoksisManager(
+            ILogger<YoksisManager> logger,
+            IAcademicPointService academic)
         {
             _logger = logger;
             _academic = academic;
         }
 
-        private static string Norm(string s) => s
-            .Replace('ğ', 'g').Replace('Ğ', 'G')
-            .Replace('ü', 'u').Replace('Ü', 'U')
-            .Replace('ş', 's').Replace('Ş', 'S')
-            .Replace('ı', 'i').Replace('İ', 'i')
-            .Replace('ö', 'o').Replace('Ö', 'O')
-            .Replace('ç', 'c').Replace('Ç', 'C')
-            .ToUpperInvariant();
-
-        private static string StripTags(string html)
+        private static HttpClient CreateHttpClient()
         {
-            return Regex.Replace(html, "<[^>]+>", " ")
-                        .Replace("&nbsp;", " ")
-                        .Replace("&amp;", "&")
-                        .Replace("&lt;", "<")
-                        .Replace("&gt;", ">")
-                        .Replace("&#39;", "'");
+            var handler = new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            };
+
+            var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(30)
+            };
+
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Origin", BASE_URL);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Referer", $"{BASE_URL}/");
+            client.DefaultRequestHeaders.TryAddWithoutValidation(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+
+            return client;
+        }
+
+        private static string Norm(string? s)
+        {
+            if (string.IsNullOrWhiteSpace(s))
+                return string.Empty;
+
+            var normalized = s
+                .Replace('ğ', 'g').Replace('Ğ', 'G')
+                .Replace('ü', 'u').Replace('Ü', 'U')
+                .Replace('ş', 's').Replace('Ş', 'S')
+                .Replace('ı', 'i').Replace('İ', 'I')
+                .Replace('ö', 'o').Replace('Ö', 'O')
+                .Replace('ç', 'c').Replace('Ç', 'C')
+                .ToUpperInvariant();
+
+            return Regex.Replace(normalized, @"\s+", " ").Trim();
         }
 
         public async Task<YoksisScrapingResult> YoksisVerileriniGetirAsync(
@@ -62,193 +101,666 @@ namespace ATOSIS.Services
             int unvanId)
         {
             var result = new YoksisScrapingResult();
+
+            if (string.IsNullOrWhiteSpace(adSoyad))
+            {
+                result.Success = false;
+                result.ErrorMessage = "Akademisyen adı boş olamaz.";
+                return result;
+            }
+
             try
             {
-                var playwright = await Playwright.CreateAsync();
-                await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
-                {
-                    Headless = true,
-                    Args = new[]
-                    {
-                        "--no-sandbox",
-                        "--disable-blink-features=AutomationControlled"
-                    }
-                });
+                _logger.LogInformation(
+                    "YÖK Akademik API sorgusu başlatıldı. Akademisyen: {Name}, Üniversite: {University}",
+                    adSoyad,
+                    universiteName);
 
-                var context = await browser.NewContextAsync(new BrowserNewContextOptions
-                {
-                    UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    ViewportSize = new ViewportSize { Width = 1920, Height = 1080 }
-                });
-
-                var page = await context.NewPageAsync();
-
-                _logger.LogInformation("YÖK Akademik açılıyor...");
-                await page.GotoAsync($"{BASE_URL}/", new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle });
-
-                _logger.LogInformation("Arama yapılıyor: {isim}", adSoyad);
-                await page.FillAsync("input[name='aramaTerim']", adSoyad);
-                await page.Keyboard.PressAsync("Enter");
-
-                // Arama yaptıktan sonra kategori linkinin gelmesini bekle (Süreyi 20 saniye yapıp seçiciyi güncelledik)
-                await page.WaitForSelectorAsync("a:has-text('Akademisyenler')", new PageWaitForSelectorOptions { Timeout = 30000 });
-
-                var akademisyenKutusu = page.Locator("a:has-text('Akademisyenler')");
-                if (await akademisyenKutusu.CountAsync() > 0)
-                    await akademisyenKutusu.First.ClickAsync();
-                else
-                    await page.ClickAsync("a:has-text('Akademisyenler')");
-
-                await page.WaitForLoadStateAsync(LoadState.NetworkIdle);
-                await page.WaitForSelectorAsync("#authorlistTb", new PageWaitForSelectorOptions { Timeout = 10000 });
-
-                var rows = page.Locator("#authorlistTb tbody tr");
-                int rowCount = await rows.CountAsync();
-                bool kisiBulundu = false;
-
-                for (int i = 0; i < rowCount; i++)
-                {
-                    var row = rows.Nth(i);
-                    var rowText = await row.InnerTextAsync();
-
-                    if (Norm(rowText).Contains(Norm(adSoyad)) && Norm(rowText).Contains(Norm(universiteName)))
-                    {
-                        _logger.LogInformation("Kişi bulundu, profil linkine tıklanıyor...");
-                        var profileLink = row.Locator("a[href*='authorId']").First;
-                        await profileLink.ClickAsync();
-                        kisiBulundu = true;
-                        break;
-                    }
-                }
-
-                if (!kisiBulundu)
+                // 1. Akademisyeni bul ve authorGuidId al
+                var (authorGuidId, matchedName) = await BulAkademisyenGuidAsync(adSoyad, universiteName);
+                if (string.IsNullOrEmpty(authorGuidId))
                 {
                     result.Success = false;
-                    result.ErrorMessage = $"'{adSoyad}' için {universiteName} kaydı sonuç listesinde bulunamadı.";
-                    await browser.CloseAsync();
+                    result.ErrorMessage = $"'{adSoyad}' ({universiteName}) için YÖK Akademik kaydı bulunamadı.";
                     return result;
                 }
 
-                await page.WaitForLoadStateAsync(LoadState.NetworkIdle);
-                await page.WaitForTimeoutAsync(2000);
+                string profileReferer = $"{BASE_URL}/academician-details?authorGuidId={authorGuidId}";
+                result.ArastirmaciAdi = string.IsNullOrWhiteSpace(matchedName) ? adSoyad.Trim() : matchedName;
 
-                var content = await page.ContentAsync();
-                if (content.Contains("Blocked") || content.Contains("Access Denied"))
-                {
-                    result.Success = false;
-                    result.ErrorMessage = "YÖK Güvenlik duvarına takıldık. İşlem yavaşlatılmalı.";
-                    return result;
-                }
-
-                result.ArastirmaciAdi = (await page.Locator("h4 a").First.InnerTextAsync()).Trim();
+                _logger.LogInformation(
+                    "Akademisyen bulundu: {Name} (GuidId: {GuidId})",
+                    result.ArastirmaciAdi,
+                    authorGuidId);
 
                 var faaliyetler = new List<YoksisFaaliyetDto>();
+                var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                var menuTanimlari = new[]
-                {
-                    ("articleMenu", "Makale"),
-                    ("proceedingMenu", "Bildiri"),
-                    ("projectMenu", "Proje"),
-                    ("patentMenu", "Patent"),
-                    ("bookMenu", "Kitap")
-                };
+                // 2. Yayınlar (3. YAYIN: Makale, Kitap, Kitap Bölümü, Editörlük, Ses/Görüntü + 8. TEBLİĞ: Bildiri)
+                await CekYayinlarAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
 
-                foreach (var (menuId, tur) in menuTanimlari)
-                {
-                    try
-                    {
-                        var menuLink = page.Locator($"li#{menuId} a");
-                        if (await menuLink.CountAsync() > 0)
-                        {
-                            _logger.LogInformation("{tur} sekmesi yükleniyor...", tur);
-                            await menuLink.ClickAsync();
-                            await page.WaitForTimeoutAsync(1500);
+                // 3. Projeler (1. PROJE)
+                await CekProjelerAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
 
-                            var tableHtml = await page.ContentAsync();
-                            var items = await ParseFaaliyetlerAsync(tableHtml, tur, unvanId);
-                            faaliyetler.AddRange(items);
-                            _logger.LogInformation("{tur}: {count} adet çekildi.", tur, items.Count);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "{tur} çekilirken hata: {msg}", tur, ex.Message);
-                    }
-                }
+                // 4. Araştırma (2. ARAŞTIRMA: Yurt dışı / Yurt içi araştırma görevleri)
+                await CekArastirmalarAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
+
+                // 5. Tasarım & Sergi (4. TASARIM, 5. SERGİ)
+                await CekSanatsalFaaliyetlerAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
+
+                // 6. Patentler (6. PATENT)
+                await CekPatentlerAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
+
+                // 7. Atıflar (7. ATIF)
+                await CekAtiflarAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
+
+                // 8. Ödüller (9. ÖDÜL - Teşvik, teşekkür, plaket, burs, onur/hizmet belgesi hariç)
+                await CekOdullerAsync(authorGuidId, profileReferer, unvanId, faaliyetler, seenKeys);
 
                 result.Faaliyetler = faaliyetler;
-                result.Success = true;
-                await browser.CloseAsync();
+                result.Success = faaliyetler.Count > 0;
+
+                if (!result.Success)
+                {
+                    result.ErrorMessage = $"{result.ArastirmaciAdi} için tanımlı 9 Akademik Teşvik kategorisinde kayıtlı faaliyet bulunamadı.";
+                }
+                else
+                {
+                    _logger.LogInformation("YÖK Akademik'ten toplam {Count} faaliyet çekildi.", faaliyetler.Count);
+                }
+
+                return result;
+            }
+            catch (TaskCanceledException ex)
+            {
+                _logger.LogError(ex, "YÖK Akademik API isteğinde zaman aşımı.");
+                result.Success = false;
+                result.ErrorMessage = "YÖK Akademik sunucusuna bağlanırken zaman aşımı oluştu.";
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "YÖK Akademik scraping hatası");
+                _logger.LogError(ex, "YÖK Akademik veri çekme hatası.");
                 result.Success = false;
-                result.ErrorMessage = $"Hata: {ex.Message}";
+                result.ErrorMessage = "YÖK Akademik işleminde hata oluştu: " + ex.Message;
             }
 
             return result;
         }
 
-        private async Task<List<YoksisFaaliyetDto>> ParseFaaliyetlerAsync(string html, string tur, int unvanId)
+        private async Task<(string? GuidId, string? AdSoyad)> BulAkademisyenGuidAsync(string adSoyad, string universiteName)
         {
-            var items = new List<YoksisFaaliyetDto>();
-            var seen = new HashSet<string>();
+            string normAd = Norm(adSoyad);
+            string normUni = Norm(universiteName);
 
-            var titleMatches = Regex.Matches(html,
-                @"<span[^>]*class=""[^""]*baslika[^""]*""[^>]*>(.*?)</span>",
-                RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            string? yedekGuid = null;
+            string? yedekAd = null;
 
-            foreach (Match m in titleMatches)
+            for (int page = 1; page <= 5; page++)
             {
-                var rawTitle = StripTags(m.Groups[1].Value).Trim();
-                if (string.IsNullOrWhiteSpace(rawTitle) || rawTitle.Length < 5) continue;
+                string url = $"{BASE_URL}/api/akademisyen/list?globalSearch={Uri.EscapeDataString(adSoyad.Trim())}&page={page}&length=50";
+                using var doc = await GetJsonAsync(url, $"{BASE_URL}/search-results");
+                if (doc == null || !TryGetDataArray(doc.RootElement, out var items, out int totalPages))
+                    break;
 
-                var titleKey = rawTitle.ToLowerInvariant();
-                if (seen.Contains(titleKey)) continue;
-                seen.Add(titleKey);
-
-                int trStart = html.LastIndexOf("<tr", m.Index, StringComparison.OrdinalIgnoreCase);
-                int trEnd = html.IndexOf("</tr>", m.Index, StringComparison.OrdinalIgnoreCase);
-
-                string rowHtml = (trStart >= 0 && trEnd > trStart)
-                    ? html.Substring(trStart, trEnd - trStart)
-                    : "";
-
-                var rowText = StripTags(rowHtml);
-
-                var yilMatch = Regex.Match(rowText, @"\b(19|20)\d{2}\b");
-                int? yil = null;
-                if (yilMatch.Success && int.TryParse(yilMatch.Value, out var yi))
-                    yil = yi;
-
-                var labelMatches = Regex.Matches(rowHtml,
-                    @"<span[^>]*class=""[^""]*label[^""]*""[^>]*>(.*?)</span>",
-                    RegexOptions.Singleline | RegexOptions.IgnoreCase);
-
-                var etiketler = new List<string>();
-                foreach (Match lm in labelMatches)
+                foreach (var item in items.EnumerateArray())
                 {
-                    var etiket = StripTags(lm.Groups[1].Value).Trim();
-                    if (!string.IsNullOrWhiteSpace(etiket))
-                        etiketler.Add(etiket);
+                    string guid = GetStr(item, "authorGuidId");
+                    string name = GetStr(item, "personelAdiSoyadi");
+                    string uni = GetStr(item, "universiteAd");
+                    string kadro = GetStr(item, "kadroYeri");
+
+                    if (string.IsNullOrEmpty(guid))
+                        continue;
+
+                    bool nameExact = Norm(name) == normAd;
+                    bool nameContains = Norm(name).Contains(normAd) || normAd.Contains(Norm(name));
+                    bool uniMatches = string.IsNullOrEmpty(normUni) ||
+                                      Norm(uni).Contains(normUni) ||
+                                      Norm(kadro).Contains(normUni);
+
+                    if (nameExact && uniMatches)
+                        return (guid, name);
+
+                    if (nameContains && uniMatches && yedekGuid == null)
+                    {
+                        yedekGuid = guid;
+                        yedekAd = name;
+                    }
                 }
 
-                var detay = string.Join(" | ", etiketler);
-                var birlesik = detay + " " + rowText;
-                var puan = await _academic.HesaplaYoksisSatirPuaniAsync(tur, birlesik, yil, unvanId);
+                if (page >= totalPages)
+                    break;
+            }
 
-                items.Add(new YoksisFaaliyetDto
+            return (yedekGuid, yedekAd);
+        }
+
+        // 1. PROJE
+        private async Task CekProjelerAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            var items = await GetAllPagedItemsAsync($"/api/proje/list?authorGuidId={authorGuidId}", referer);
+            foreach (var item in items)
+            {
+                string ad = GetStr(item, "projeAdi");
+                if (string.IsNullOrWhiteSpace(ad))
+                    continue;
+
+                string turAd = GetStr(item, "projeTuruAd");
+                string durum = GetStr(item, "projeDurumuAd");
+                string basTarih = GetStr(item, "baslangicTarihi");
+                string bitTarih = GetStr(item, "bitisTarihi");
+                string bitisYil = GetStr(item, "bitisyil");
+                string butce = GetStr(item, "butcesi");
+                string gorev = BulProjeGorevi(item, authorGuidId);
+
+                string tarihMetin = !string.IsNullOrEmpty(bitisYil)
+                    ? bitisYil
+                    : (!string.IsNullOrEmpty(bitTarih) ? bitTarih : basTarih);
+
+                int? yil = ExtractYear(tarihMetin) ?? ExtractYear(basTarih);
+
+                var detayParcalari = new[] { turAd, gorev, durum, basTarih, bitTarih, butce }
+                    .Where(x => !string.IsNullOrWhiteSpace(x));
+                string detay = string.Join(" | ", detayParcalari);
+
+                if (!seen.Add($"Proje|{Norm(ad)}|{yil}"))
+                    continue;
+
+                decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync("Proje", $"{ad} {detay}", yil, unvanId);
+
+                hedef.Add(new YoksisFaaliyetDto
                 {
-                    Tur = tur,
-                    Ad = rawTitle,
-                    Tarih = yilMatch.Success ? yilMatch.Value : "",
+                    Tur = "Proje",
+                    Ad = ad,
+                    Tarih = yil?.ToString() ?? tarihMetin,
                     Detay = detay,
                     Puan = puan
                 });
             }
+        }
 
-            return items;
+        // 2. ARAŞTIRMA (Yurt dışı / Yurt içi araştırma)
+        private async Task CekArastirmalarAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            var akademikGorevler = await GetAllPagedItemsAsync($"/api/deneyim/akademik/gorev?authorGuidId={authorGuidId}", referer);
+            foreach (var item in akademikGorevler)
+            {
+                string yer = GetStr(item, "yerAd");
+                string unvan = GetStr(item, "kadroUnvanAdi");
+                string durum = GetStr(item, "akademikDurumAdi");
+                string birim = GetStr(item, "unvBirimAdi");
+                string tarih = GetStr(item, "tarih");
+                string bas = GetStr(item, "baslangicTarihi");
+                string bit = GetStr(item, "bitisTarihi");
+
+                string normUnvan = Norm(unvan);
+                string normYer = Norm(yer);
+
+                // Standart öğretim elemanı kadro atamalarını hariç tut, sadece araştırma/misafir araştırmacı/yurt dışı araştırmaları al
+                bool kadroGorevi = normUnvan.Contains("ARASTIRMA GOREVLISI") ||
+                                   normUnvan.Contains("DOKTOR OGRETIM") ||
+                                   normUnvan.Contains("DOCENT") ||
+                                   normUnvan.Contains("PROFESOR") ||
+                                   normUnvan.Contains("OGRETIM GOREVLISI");
+
+                bool arastirmaFaaliyeti =
+                    normUnvan.Contains("MISAFIR ARASTIRMACI") ||
+                    normUnvan.Contains("DOKTORA SONRASI") ||
+                    normUnvan.Contains("POSTDOC") ||
+                    (normYer.Contains("YURT DISI") && !kadroGorevi);
+
+                if (!arastirmaFaaliyeti)
+                    continue;
+
+                string ad = string.IsNullOrWhiteSpace(birim) ? unvan : $"{unvan} - {birim}";
+                string tarihStr = !string.IsNullOrWhiteSpace(tarih) ? tarih : $"{bas}-{bit}".Trim('-');
+                int? yil = ExtractYear(bit) ?? ExtractYear(tarihStr) ?? ExtractYear(bas);
+                string detay = string.Join(" | ", new[] { yer, durum, tarihStr }.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+                if (!seen.Add($"Araştırma|{Norm(ad)}|{tarihStr}"))
+                    continue;
+
+                decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync("Araştırma", $"{ad} {detay}", yil, unvanId);
+
+                hedef.Add(new YoksisFaaliyetDto
+                {
+                    Tur = "Araştırma",
+                    Ad = ad,
+                    Tarih = yil?.ToString() ?? tarihStr,
+                    Detay = detay,
+                    Puan = puan
+                });
+            }
+        }
+
+        // 3. YAYIN (Makale, Kitap, Kitap Bölümü, Editörlük, Ses/Görüntü) & 8. TEBLİĞ (Bildiri)
+        private async Task CekYayinlarAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            var items = await GetAllPagedItemsAsync($"/api/yayin/list?authorGuidId={authorGuidId}", referer);
+            foreach (var item in items)
+            {
+                string ad = WebUtility.HtmlDecode(GetStr(item, "yayinAdi")).Trim();
+                if (string.IsNullOrWhiteSpace(ad))
+                    continue;
+
+                string yayinTuruAdi = GetStr(item, "yayinTuruAdi");
+                string bolumAdi = GetStr(item, "bolumAdi");
+                string editorAdi = GetStr(item, "editorAdi");
+                string yayinYeri = GetStr(item, "yayinYeri");
+                string yazarAdi = GetStr(item, "yazarAdi");
+                string yilStr = GetStr(item, "yil");
+                string endeksAdi = GetStr(item, "endeksAdi");
+                string kapsam = GetStr(item, "kapsam");
+                string doi = GetStr(item, "doi");
+                string issn = GetStr(item, "issn");
+                string isbn = GetStr(item, "isbn");
+
+                string normTur = Norm(yayinTuruAdi);
+
+                // Hakemlik 9 kategoride yer almıyor
+                if (normTur.Contains("HAKEM"))
+                    continue;
+
+                string kapsamMetin = kapsam == "1" ? "Uluslararası" : (kapsam == "0" ? "Ulusal" : "");
+                string kategoriTur;
+
+                if (normTur.Contains("BILDIRI") || normTur.Contains("TEBLIG"))
+                {
+                    // Yönetmelik: Yalnızca tam metin sözlü bildiriler (özet / poster hariç)
+                    if (normTur.Contains("OZET") || normTur.Contains("POSTER"))
+                        continue;
+
+                    kategoriTur = "Bildiri";
+                }
+                else if (normTur.Contains("KITAP BOLUM") || !string.IsNullOrWhiteSpace(bolumAdi))
+                {
+                    kategoriTur = "Kitap Bölümü";
+                }
+                else if (normTur.Contains("KITAP"))
+                {
+                    kategoriTur = "Kitap";
+                }
+                else if (normTur.Contains("EDITOR"))
+                {
+                    kategoriTur = "Editörlük";
+                }
+                else if (normTur.Contains("SES") || normTur.Contains("GORUNTU") || normTur.Contains("PERFORMANS"))
+                {
+                    kategoriTur = "Ses/Görüntü Kaydı";
+                }
+                else
+                {
+                    // AcademicPointService.HesaplaYoksisSatirPuaniAsync makale puanı için "Makale" bekliyor
+                    kategoriTur = "Makale";
+                }
+
+                int? yil = ExtractYear(yilStr) ?? ExtractYear(GetStr(item, "basTarih"));
+
+                var detayParcalari = new[]
+                {
+                    yayinTuruAdi,
+                    kapsamMetin,
+                    endeksAdi,
+                    yayinYeri,
+                    yazarAdi,
+                    !string.IsNullOrWhiteSpace(doi) ? $"DOI:{doi}" : "",
+                    !string.IsNullOrWhiteSpace(issn) ? $"ISSN:{issn}" : "",
+                    !string.IsNullOrWhiteSpace(isbn) ? $"ISBN:{isbn}" : ""
+                }.Where(x => !string.IsNullOrWhiteSpace(x));
+
+                string detay = string.Join(" | ", detayParcalari);
+
+                if (!seen.Add($"{kategoriTur}|{Norm(ad)}|{yil}"))
+                    continue;
+
+                string birlesik = $"{ad} {detay} {editorAdi} {bolumAdi}";
+                decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync(kategoriTur, birlesik, yil, unvanId);
+
+                hedef.Add(new YoksisFaaliyetDto
+                {
+                    Tur = kategoriTur,
+                    Ad = ad,
+                    Tarih = yil?.ToString() ?? yilStr,
+                    Detay = detay,
+                    Puan = puan
+                });
+            }
+        }
+
+        // 4. TASARIM & 5. SERGİ
+        private async Task CekSanatsalFaaliyetlerAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            var items = await GetAllPagedItemsAsync($"/api/sanatsal/faaliyet/list?authorGuidId={authorGuidId}", referer);
+            foreach (var item in items)
+            {
+                string ad = GetStr(item, "etkinlikAdi");
+                if (string.IsNullOrWhiteSpace(ad))
+                    continue;
+
+                string etkinlikTuru = GetStr(item, "etkinlikTuruAd");
+                if (string.IsNullOrWhiteSpace(etkinlikTuru))
+                    etkinlikTuru = GetStr(item, "etkinlikTuru");
+
+                string yer = GetStr(item, "etkinlikYeri");
+                string kapsamAd = GetStr(item, "kapsamAd");
+                string basTarih = GetStr(item, "basTarih");
+                string bitTarih = GetStr(item, "bitTarih");
+                string ulke = GetStr(item, "ulkeAdi");
+                string sehir = GetStr(item, "sehir");
+
+                string normBirlesik = Norm($"{etkinlikTuru} {ad}");
+                string kategoriTur = normBirlesik.Contains("TASARIM") ? "Tasarım" : "Sergi";
+
+                int? yil = ExtractYear(basTarih) ?? ExtractYear(bitTarih);
+                string detay = string.Join(" | ", new[] { etkinlikTuru, kapsamAd, yer, sehir, ulke, basTarih }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+                if (!seen.Add($"{kategoriTur}|{Norm(ad)}|{yil}"))
+                    continue;
+
+                decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync(kategoriTur, $"{ad} {detay}", yil, unvanId);
+
+                hedef.Add(new YoksisFaaliyetDto
+                {
+                    Tur = kategoriTur,
+                    Ad = ad,
+                    Tarih = yil?.ToString() ?? basTarih,
+                    Detay = detay,
+                    Puan = puan
+                });
+            }
+        }
+
+        // 6. PATENT
+        private async Task CekPatentlerAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            var items = await GetAllPagedItemsAsync($"/api/patent/list?authorGuidId={authorGuidId}", referer);
+            foreach (var item in items)
+            {
+                string ad = GetStr(item, "patentBaslik");
+                if (string.IsNullOrWhiteSpace(ad))
+                    continue;
+
+                string kategori = GetStr(item, "kategoriAd");
+                string dosyaTipi = GetStr(item, "patentDosyaTipi");
+                string basvuruTuru = GetStr(item, "basvuruTuru");
+                string patentNo = GetStr(item, "patentNo");
+                string tarih = GetStr(item, "patentTarih");
+                string bulusSahip = GetStr(item, "patentBulusSahip");
+
+                int? yil = ExtractYear(tarih);
+                string detay = string.Join(" | ", new[] { kategori, dosyaTipi, basvuruTuru, patentNo, bulusSahip }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+                if (!seen.Add($"Patent|{Norm(ad)}|{patentNo}"))
+                    continue;
+
+                decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync("Patent", $"{ad} {detay}", yil, unvanId);
+
+                hedef.Add(new YoksisFaaliyetDto
+                {
+                    Tur = "Patent",
+                    Ad = ad,
+                    Tarih = yil?.ToString() ?? tarih,
+                    Detay = detay,
+                    Puan = puan
+                });
+            }
+        }
+
+        // 7. ATIF
+        private async Task CekAtiflarAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            bool yillikBulundu = false;
+
+            using (var doc = await GetJsonAsync($"{BASE_URL}/api/analiz/wos-yillik-istatistik?authorGuidId={authorGuidId}", referer))
+            {
+                if (doc != null && doc.RootElement.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var row in arr.EnumerateArray())
+                    {
+                        int? yil = GetInt(row, "yil");
+                        int atifSayisi = GetInt(row, "atifSayisi") ?? 0;
+
+                        if (atifSayisi <= 0 || !yil.HasValue)
+                            continue;
+
+                        yillikBulundu = true;
+                        string ad = $"{yil} Yılı WoS Atıfları ({atifSayisi} adet)";
+                        string detay = $"Web of Science | {atifSayisi} atıf";
+
+                        if (!seen.Add($"Atıf|{yil}"))
+                            continue;
+
+                        decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync("Atıf", detay, yil, unvanId);
+
+                        hedef.Add(new YoksisFaaliyetDto
+                        {
+                            Tur = "Atıf",
+                            Ad = ad,
+                            Tarih = yil.Value.ToString(),
+                            Detay = detay,
+                            Puan = puan
+                        });
+                    }
+                }
+            }
+
+            if (!yillikBulundu)
+            {
+                using var detayDoc = await GetJsonAsync($"{BASE_URL}/api/akademisyen/detay?authorGuidId={authorGuidId}", referer);
+                if (detayDoc != null && detayDoc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+                {
+                    int wAtif = GetInt(data, "watif") ?? 0;
+                    int scAtif = GetInt(data, "scAtif") ?? 0;
+                    int toplamAtif = Math.Max(wAtif, scAtif);
+
+                    if (toplamAtif > 0 && seen.Add("Atıf|Toplam"))
+                    {
+                        string detay = $"WoS Atıf: {wAtif} | Scopus Atıf: {scAtif}";
+                        decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync("Atıf", detay, DateTime.UtcNow.Year, unvanId);
+
+                        hedef.Add(new YoksisFaaliyetDto
+                        {
+                            Tur = "Atıf",
+                            Ad = $"Toplam Atıf Sayısı ({toplamAtif} adet)",
+                            Tarih = DateTime.UtcNow.Year.ToString(),
+                            Detay = detay,
+                            Puan = puan
+                        });
+                    }
+                }
+            }
+        }
+
+        // 9. ÖDÜL
+        private async Task CekOdullerAsync(
+            string authorGuidId,
+            string referer,
+            int unvanId,
+            List<YoksisFaaliyetDto> hedef,
+            HashSet<string> seen)
+        {
+            var items = await GetAllPagedItemsAsync($"/api/odul/list?authorGuidId={authorGuidId}", referer);
+            foreach (var item in items)
+            {
+                string ad = GetStr(item, "odulAdi");
+                if (string.IsNullOrWhiteSpace(ad))
+                    continue;
+
+                string turAdi = GetStr(item, "turAdi");
+                string kurulus = GetStr(item, "kurulusAdi");
+                string ulke = GetStr(item, "ulkeAd");
+                string tarih = GetStr(item, "odulTarih");
+
+                // Yönetmelik: Çalışma/proje/yayın teşvik, teşekkür, başarı belgesi/plaketi, burs, onur/hizmet belgesi hariç
+                string normBirlesik = Norm($"{ad} {turAdi}");
+                if (HaricOdulAnahtarlari.Any(k => normBirlesik.Contains(k)))
+                    continue;
+
+                int? yil = ExtractYear(tarih);
+                string detay = string.Join(" | ", new[] { turAdi, kurulus, ulke }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+                if (!seen.Add($"Ödül|{Norm(ad)}|{yil}"))
+                    continue;
+
+                decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync("Ödül", $"{ad} {detay}", yil, unvanId);
+
+                hedef.Add(new YoksisFaaliyetDto
+                {
+                    Tur = "Ödül",
+                    Ad = ad,
+                    Tarih = yil?.ToString() ?? tarih,
+                    Detay = detay,
+                    Puan = puan
+                });
+            }
+        }
+
+        private async Task<List<JsonElement>> GetAllPagedItemsAsync(string endpointWithQuery, string referer)
+        {
+            var list = new List<JsonElement>();
+
+            for (int page = 1; page <= 20; page++)
+            {
+                string sep = endpointWithQuery.Contains('?') ? "&" : "?";
+                string url = $"{BASE_URL}{endpointWithQuery}{sep}page={page}&length=100";
+
+                using var doc = await GetJsonAsync(url, referer);
+                if (doc == null || !TryGetDataArray(doc.RootElement, out var arr, out int totalPages))
+                    break;
+
+                foreach (var el in arr.EnumerateArray())
+                {
+                    list.Add(el.Clone());
+                }
+
+                if (page >= totalPages)
+                    break;
+            }
+
+            return list;
+        }
+
+        private async Task<JsonDocument?> GetJsonAsync(string url, string referer)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Referer", referer);
+            req.Headers.TryAddWithoutValidation("Origin", BASE_URL);
+
+            using var res = await _http.SendAsync(req);
+            if (!res.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("YÖK API HTTP {Status}: {Url}", (int)res.StatusCode, url);
+                return null;
+            }
+
+            string json = await res.Content.ReadAsStringAsync();
+            if (string.IsNullOrWhiteSpace(json))
+                return null;
+
+            return JsonDocument.Parse(json);
+        }
+
+        private static bool TryGetDataArray(JsonElement root, out JsonElement arrayElement, out int totalPages)
+        {
+            arrayElement = default;
+            totalPages = 1;
+
+            if (!root.TryGetProperty("data", out var outerData) || outerData.ValueKind != JsonValueKind.Object)
+                return false;
+
+            if (outerData.TryGetProperty("totalPages", out var tp) && tp.ValueKind == JsonValueKind.Number)
+                totalPages = Math.Max(1, tp.GetInt32());
+
+            if (outerData.TryGetProperty("data", out var innerArr) && innerArr.ValueKind == JsonValueKind.Array)
+            {
+                arrayElement = innerArr;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static string BulProjeGorevi(JsonElement projeItem, string authorGuidId)
+        {
+            if (!projeItem.TryGetProperty("projeEkip", out var ekip) || ekip.ValueKind != JsonValueKind.Array)
+                return string.Empty;
+
+            foreach (var uye in ekip.EnumerateArray())
+            {
+                if (string.Equals(GetStr(uye, "authorGuidId"), authorGuidId, StringComparison.OrdinalIgnoreCase))
+                    return GetStr(uye, "projedekiGoreviAd");
+            }
+
+            return string.Empty;
+        }
+
+        private static string GetStr(JsonElement el, string prop)
+        {
+            if (!el.TryGetProperty(prop, out var val))
+                return string.Empty;
+
+            return val.ValueKind switch
+            {
+                JsonValueKind.String => (val.GetString() ?? "").Trim(),
+                JsonValueKind.Number => val.GetRawText(),
+                _ => string.Empty
+            };
+        }
+
+        private static int? GetInt(JsonElement el, string prop)
+        {
+            if (!el.TryGetProperty(prop, out var val))
+                return null;
+
+            if (val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out int num))
+                return num;
+
+            if (val.ValueKind == JsonValueKind.String && int.TryParse(val.GetString(), out int parsed))
+                return parsed;
+
+            return null;
+        }
+
+        private static int? ExtractYear(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            var m = Regex.Match(text, @"\b(19|20)\d{2}\b");
+            return m.Success && int.TryParse(m.Value, out int y) ? y : null;
         }
     }
 }
