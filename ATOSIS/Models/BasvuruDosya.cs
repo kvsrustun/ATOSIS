@@ -27,5 +27,8 @@ namespace ATOSIS.Models
         public DateTime? YuklemeTarihi { get; set; }
 
         public string? RevizeNotu { get; set; }
+
+        public int? BasvuruFaaliyetId { get; set; }
     }
+
 }

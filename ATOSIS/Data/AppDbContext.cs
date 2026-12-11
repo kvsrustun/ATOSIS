@@ -44,6 +44,7 @@ namespace ATOSIS.Data
         public DbSet<BasvuruDurumTanim> BasvuruDurumTanimlari { get; set; }
         public DbSet<Basvuru> Basvurular { get; set; }
         public DbSet<BasvuruDosya> BasvuruDosyalari { get; set; }
+        public DbSet<BasvuruFaaliyet> BasvuruFaaliyetleri { get; set; }
         public DbSet<BasvuruHareket> BasvuruHareketleri { get; set; }
         public DbSet<KomisyonDegerlendirme> KomisyonDegerlendirmeleri { get; set; }
         public DbSet<SurecTakvimi> SurecTakvimleri { get; set; }

@@ -939,7 +939,7 @@ function openReviewModal(id, options) {
     window.__fileReviseLocked = false;
 
     var modalEl = document.getElementById('reviewModal');
-    var myModal = new bootstrap.Modal(modalEl);
+    var myModal = bootstrap.Modal.getOrCreateInstance(modalEl, { focus: false });
     myModal.show();
 
     document.getElementById('modalLoading').style.display = 'block';
@@ -1107,7 +1107,7 @@ function openReviewModal(id, options) {
                 revizeBeklemeKilidi ||
                 window.isSecretariatReadOnly;
 
-            renderFiles(data.dosyalar, 'komisyonFilesList', false);
+            renderKomisyonFaaliyetVeDosyalar(data);
 
             // Yükleme bitti, modal içeriğini göster
             document.getElementById('modalLoading').style.display = 'none';
@@ -1126,8 +1126,9 @@ function getBadgeClass(durumId) {
     else return 'bg-secondary';
 }
 function openUserModal(id) {
+    window.__currentUserBasvuruId = id;
     var modalElement = document.getElementById('userDetailModal');
-    var myModal = new bootstrap.Modal(modalElement);
+    var myModal = bootstrap.Modal.getOrCreateInstance(modalElement, { focus: false });
     myModal.show();
 
     document.getElementById('userModalLoading').style.display = 'block';
@@ -1241,7 +1242,7 @@ function openUserModal(id) {
                 if (feedbackArea) feedbackArea.style.display = 'none';
             }
 
-            renderUserFilesWithNotes(data.dosyalar, 'userFilesList', false, isItemBasedRevision);
+            renderUserFaaliyetVeDosyalar(data, isItemBasedRevision);
 
             const canUserEditSelf = (window.isBasvuruAcik || window.isDosyaYuklemeAcik) && data.durumId === 1;
             const canUserEditRevise = data.durumId === 5 && (window.isBasvuruAcik || window.isDosyaYuklemeAcik);
@@ -1677,6 +1678,14 @@ function submitDecision(type) {
         });
         return;
     }
+    if (type === 'approve' && Array.isArray(window.__revizedFaaliyetNotes) && window.__revizedFaaliyetNotes.length > 0) {
+        Swal.fire(
+            'Onaylanamaz',
+            'Revize işaretlenmiş faaliyet var! Başvuruyu onaylamadan önce ilgili faaliyetin durumunu değiştirin veya "Revizeyi Kullanıcıya Gönder" butonuna basın.',
+            'warning'
+        );
+        return;
+    }
 
     // 2. Onay veya Belge Bazlı Revize (Hem Birim Komisyonu hem ATDDİK için ortak)
     Swal.fire({
@@ -1749,19 +1758,23 @@ function flushFileNotesThenSubmitRevise() {
         return;
     }
 
-    if (tasks.length === 0) {
+    const revizedFaaliyetler = Array.isArray(window.__revizedFaaliyetNotes) ? window.__revizedFaaliyetNotes : [];
+
+    if (tasks.length === 0 && revizedFaaliyetler.length === 0) {
         Swal.fire(
             'Eksik Bilgi',
-            'En az bir belge için en az 10 karakterlik revize notu giriniz. Notu yazdıktan sonra "Notu Kaydet" ile kutuyu kapatabilirsiniz; gönderim "Revize İste" ile yapılır.',
+            'Lütfen en az bir faaliyet için "İşlemler → Revize İste" üzerinden revize notu giriniz.',
             'warning'
         );
         return;
     }
 
+    const tumNotlar = [...revizedFaaliyetler, ...summaryParts];
+
     Promise.all(tasks)
         .then((results) => {
             if (results.every((r) => r && r.success)) {
-                document.getElementById('reviseNote').value = summaryParts.join(' | ');
+                document.getElementById('reviseNote').value = tumNotlar.join(' | ');
                 document.getElementById('formRevise').submit();
             } else {
                 Swal.fire('Hata', 'Bir veya daha fazla belge notu kaydedilemedi. Lütfen tekrar deneyiniz.', 'error');
@@ -1771,7 +1784,6 @@ function flushFileNotesThenSubmitRevise() {
             Swal.fire('Hata', 'Sunucu bağlantısında sorun oluştu.', 'error');
         });
 }
-
 // DOSYA LİSTESİNE "REVİZE İSTE" BUTONU EKLEYEN FONKSİYON (Birim + ATDDİK Ortak)
 function renderFiles(files, containerId, canDelete = false) {
     const container = document.getElementById(containerId);
@@ -2182,4 +2194,415 @@ window.handleNotificationItemClick = async function (id, view, basvuruId) {
     }
 };
 
+function escSiteHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function getFaaliyetBadge(durum, taslakMi = false) {
+    if (durum === 'Onaylandı') return '<span class="badge bg-success">Onaylandı</span>';
+    if (durum === 'Revize') {
+        return taslakMi
+            ? '<span class="badge bg-warning text-dark">Revize (Gönderilmedi)</span>'
+            : '<span class="badge bg-warning text-dark">Revize İstendi</span>';
+    }
+    if (durum === 'Reddedildi') return '<span class="badge bg-danger">Reddedildi</span>';
+    return '<span class="badge bg-secondary">Beklemede</span>';
+}
+function parseRevizeMesajlari(rawText, gonderenTipi) {
+    if (!rawText) return [];
+    return rawText
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map((satir, idx) => {
+            const mTaslak = /^\[TASLAK\]\s*(?:\(([^)]+)\):?\s*)?(.*)$/.exec(satir);
+            if (mTaslak) {
+                return {
+                    tip: gonderenTipi,
+                    taslak: true,
+                    tarih: 'Taslak (Gönderilmedi)',
+                    kim: mTaslak[1] || 'Başvuran',
+                    mesaj: (mTaslak[2] || '').replace(/\\n/g, '\n'),
+                    ts: Number.MAX_SAFE_INTEGER,
+                    idx
+                };
+            }
+            const m = /^\[(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\]\s*(?:\(([^)]+)\):?\s*)?(.*)$/.exec(satir);
+            if (m) {
+                const [, gun, ay, yil, saat, dk, sn = '00', kim, icerik] = m;
+                const ts = new Date(Number(yil), Number(ay) - 1, Number(gun), Number(saat), Number(dk), Number(sn)).getTime();
+                return {
+                    tip: gonderenTipi,
+                    taslak: false,
+                    tarih: `${gun}.${ay}.${yil} ${saat}:${dk}`,
+                    kim: kim || (gonderenTipi === 'komisyon' ? 'Komisyon' : 'Başvuran'),
+                    mesaj: (icerik || satir).replace(/\\n/g, '\n'),
+                    ts,
+                    idx
+                };
+            }
+            const mOld = /^\(([^)]+)\)\s*:?\s*(.*)$/.exec(satir);
+            return {
+                tip: gonderenTipi,
+                taslak: false,
+                tarih: '',
+                kim: mOld ? mOld[1] : (gonderenTipi === 'komisyon' ? 'Komisyon' : 'Başvuran'),
+                mesaj: (mOld ? mOld[2] : satir).replace(/\\n/g, '\n'),
+                ts: gonderenTipi === 'komisyon' ? idx : 1000 + idx,
+                idx
+            };
+        });
+}
+
+function renderRevizeSohbetHtml(f) {
+    const mesajlar = [
+        ...parseRevizeMesajlari(f.revizeNotu, 'komisyon'),
+        ...parseRevizeMesajlari(f.revizeCevabi, 'basvuran')
+    ];
+    if (mesajlar.length === 0) return '';
+
+    mesajlar.sort((a, b) => {
+        if (a.ts !== b.ts) return a.ts - b.ts;
+        if (a.tip !== b.tip) return a.tip === 'komisyon' ? -1 : 1;
+        return a.idx - b.idx;
+    });
+
+    const satirlar = mesajlar.map(m => {
+        const isKomisyon = m.tip === 'komisyon';
+        const rozet = isKomisyon
+            ? '<span class="badge bg-warning text-dark">Komisyon</span>'
+            : (m.taslak
+                ? '<span class="badge bg-primary">Başvuran</span> <span class="badge bg-secondary">Taslak - Gönderilmedi</span>'
+                : '<span class="badge bg-primary">Başvuran</span>');
+        const bg = isKomisyon ? '#fffbeb' : (m.taslak ? '#f8f9fa' : '#eef6ff');
+        const border = isKomisyon ? '4px solid #ffc107' : (m.taslak ? '4px dashed #0d6efd' : '4px solid #0d6efd');
+        return `
+            <div class="p-2 rounded mb-1" style="background:${bg}; border-left:${border};">
+                <div class="d-flex align-items-center flex-wrap gap-2 mb-1" style="font-size:11.5px;">
+                    ${rozet}
+                    <strong>${escSiteHtml(m.kim)}</strong>
+                    ${m.tarih ? `<span class="text-muted ms-auto">${escSiteHtml(m.tarih)}</span>` : ''}
+                </div>
+                <div class="small" style="white-space: pre-line;">${escSiteHtml(m.mesaj)}</div>
+            </div>`;
+    }).join('');
+
+    return `
+        <div class="mt-2">
+            <div class="small fw-semibold text-muted mb-1"><i class="bi bi-chat-dots me-1"></i> Revize Yazışma Geçmişi</div>
+            ${satirlar}
+        </div>`;
+}
+function renderKomisyonFaaliyetVeDosyalar(data) {
+    const container = document.getElementById('komisyonFilesList');
+    if (!container) return;
+
+    const faaliyetler = Array.isArray(data.faaliyetler) ? data.faaliyetler : [];
+    const tumDosyalar = Array.isArray(data.dosyalar) ? data.dosyalar : [];
+    window.__revizedFaaliyetNotes = faaliyetler
+        .filter(f => f.durum === 'Revize')
+        .map(f => `${f.faaliyetAdi || 'Faaliyet'}: ${f.revizeNotu || 'Revize istendi'}`);
+
+    // Eski başvurular (faaliyetsiz) için mevcut akış çalışsın
+    if (faaliyetler.length === 0) {
+        renderFiles(tumDosyalar, 'komisyonFilesList', false);
+        return;
+    }
+
+    container.innerHTML = '';
+
+    const revizeBtn = document.querySelector('#formRevise button');
+    if (revizeBtn) {
+        revizeBtn.innerHTML = window.__revizedFaaliyetNotes.length > 0
+            ? `<i class="bi bi-send me-1"></i> Revizeyi Kullanıcıya Gönder (${window.__revizedFaaliyetNotes.length})`
+            : 'Revize İste';
+    }
+
+    if (window.__revizedFaaliyetNotes.length > 0 && !window.__fileReviseLocked) {
+        const uyari = document.createElement('div');
+        uyari.className = 'alert alert-warning py-2 px-3 small d-flex align-items-center gap-2 mb-3';
+        uyari.innerHTML = `
+            <i class="bi bi-exclamation-triangle-fill fs-5"></i>
+            <div>
+                <strong>Henüz Kullanıcıya Gönderilmedi:</strong> ${window.__revizedFaaliyetNotes.length} faaliyet için revize notu kaydedildi.
+                İncelemeniz bitince sağ alttaki <strong>"Revizeyi Kullanıcıya Gönder"</strong> butonuna basmalısınız.
+            </div>`;
+        container.appendChild(uyari);
+    }
+
+    const baslik = document.createElement('div');
+    baslik.className = 'fw-bold text-primary small mb-2';
+    baslik.innerHTML = '<i class="bi bi-list-check me-1"></i> Beyan Edilen Faaliyetler (Kalem Bazlı İnceleme)';
+    container.appendChild(baslik);
+
+    faaliyetler.forEach((f, idx) => {
+        const card = document.createElement('div');
+        card.id = 'komisyonFaaliyetCard_' + f.id;
+        card.className = 'border rounded p-3 mb-2 bg-white shadow-sm';
+
+        const puanGosterim = f.onayPuan !== null && f.onayPuan !== undefined
+            ? `Beyan: ${Number(f.beyanPuan).toFixed(2)} | <span class="text-success">Onay: ${Number(f.onayPuan).toFixed(2)}</span>`
+            : `Puan: ${Number(f.beyanPuan).toFixed(2)}`;
+
+        const islemlerMenu = window.__fileReviseLocked
+            ? ''
+            : `
+                <div class="dropdown">
+                    <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                        İşlemler
+                    </button>
+                    <ul class="dropdown-menu dropdown-menu-end">
+                        ${f.dosyaYolu ? `<li><a class="dropdown-item" href="${f.dosyaYolu}" target="_blank"><i class="bi bi-eye text-primary me-1"></i> Kanıt Dosyasını Gör</a></li>` : ''}
+                        <li><a class="dropdown-item text-success" href="javascript:void(0)" onclick="evaluateFaaliyet(${f.id}, 'Onayla', false)"><i class="bi bi-check-circle me-1"></i> Onayla</a></li>
+                        <li><a class="dropdown-item text-primary" href="javascript:void(0)" onclick="evaluateFaaliyet(${f.id}, 'Onayla', true, ${Number(f.onayPuan ?? f.beyanPuan)})"><i class="bi bi-pencil-square me-1"></i> Puan Düzenle &amp; Onayla</a></li>
+                        <li><a class="dropdown-item text-warning" href="javascript:void(0)" onclick="evaluateFaaliyet(${f.id}, 'Revize', false)"><i class="bi bi-arrow-repeat me-1"></i> Revize İste (Not Yaz)</a></li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li><a class="dropdown-item text-danger" href="javascript:void(0)" onclick="evaluateFaaliyet(${f.id}, 'Reddet', false)"><i class="bi bi-x-circle me-1"></i> Reddet</a></li>
+                    </ul>
+                </div>`;
+
+        card.innerHTML = `
+            <div class="d-flex justify-content-between align-items-start gap-3">
+                <div style="flex: 1; min-width: 0;">
+                    <div class="d-flex align-items-center flex-wrap gap-2 mb-1">
+                        <span class="badge bg-light text-dark border">${escSiteHtml(f.maddeKodu || f.kategoriKodu)}</span>
+                        <span class="fw-bold small">${idx + 1}. ${puanGosterim}</span>
+                        <span class="small text-muted">| Sayı/Sıra: / ${f.kisiSayisi} / ${f.yazarSirasi} | Yıl: ${f.yil || '-'}</span>
+                    </div>
+                    <div class="fw-semibold" style="font-size: 13.5px;">${escSiteHtml(f.faaliyetAdi)}</div>
+                    ${f.detay ? `<div class="small text-muted mt-1">${escSiteHtml(f.detay)}</div>` : ''}
+                    ${f.dosyaAdi ? `<div class="small mt-1"><i class="bi bi-paperclip text-primary"></i> <a href="${f.dosyaYolu}" target="_blank">${escSiteHtml(f.dosyaAdi)}</a></div>` : ''}
+                    ${renderRevizeSohbetHtml(f)}
+                </div>
+                <div class="d-flex flex-column align-items-end gap-1 flex-shrink-0">
+                    <div id="faaliyetBadge_${f.id}">${getFaaliyetBadge(f.durum, !window.__fileReviseLocked)}</div>
+                    ${islemlerMenu}
+                </div>
+            </div>
+        `;
+        container.appendChild(card);
+    });
+
+    // Genel dosyalar (Aydınlatma, Beyan Formu, Ek Belgeler)
+    const genelDosyalar = tumDosyalar.filter(d => !d.basvuruFaaliyetId);
+    if (genelDosyalar.length > 0) {
+        const gBaslik = document.createElement('div');
+        gBaslik.className = 'fw-bold text-secondary small mt-3 mb-2';
+        gBaslik.innerHTML = '<i class="bi bi-folder2-open me-1"></i> Resmi Belgeler ve Genel Dosyalar';
+        container.appendChild(gBaslik);
+
+        const genelDiv = document.createElement('div');
+        genelDiv.id = 'komisyonGenelDosyalarSub';
+        container.appendChild(genelDiv);
+        renderFiles(genelDosyalar, 'komisyonGenelDosyalarSub', false);
+    }
+}
+
+async function evaluateFaaliyet(faaliyetId, karar, puanSor, mevcutPuan) {
+    let onayPuan = null;
+    let revizeNotu = null;
+
+    if (karar === 'Onayla' && puanSor) {
+        const { value: girilen } = await Swal.fire({
+            title: 'Puan Düzenle ve Onayla',
+            input: 'number',
+            inputAttributes: { step: '0.01', min: '0' },
+            inputValue: mevcutPuan ?? 0,
+            showCancelButton: true,
+            confirmButtonText: 'Kaydet ve Onayla',
+            cancelButtonText: 'Vazgeç'
+        });
+        if (girilen === undefined) return;
+        onayPuan = girilen;
+    }
+
+    if (karar === 'Revize') {
+        const { value: not } = await Swal.fire({
+            title: 'Revize Notu Yaz',
+            input: 'textarea',
+            inputPlaceholder: 'Örn: Derginin indeks kanıtı veya ilk iki sayfası eksiktir...',
+            showCancelButton: true,
+            confirmButtonText: 'Revize İste',
+            cancelButtonText: 'Vazgeç',
+            inputValidator: (val) => (!val || val.trim().length < 5) ? 'En az 5 karakter yazınız.' : null
+        });
+        if (!not) return;
+        revizeNotu = not;
+    }
+
+    if (karar === 'Reddet') {
+        const { value: not, isConfirmed } = await Swal.fire({
+            title: 'Faaliyeti Reddet',
+            input: 'textarea',
+            inputPlaceholder: 'Red gerekçesi (isteğe bağlı)...',
+            showCancelButton: true,
+            confirmButtonColor: '#dc3545',
+            confirmButtonText: 'Reddet',
+            cancelButtonText: 'Vazgeç'
+        });
+        if (!isConfirmed) return;
+        revizeNotu = not || '';
+    }
+
+    const token = document.querySelector('input[name="__RequestVerificationToken"]')?.value || '';
+    const fd = new FormData();
+    fd.append('faaliyetId', faaliyetId);
+    fd.append('karar', karar);
+    if (onayPuan !== null) fd.append('onayPuan', onayPuan);
+    if (revizeNotu !== null) fd.append('revizeNotu', revizeNotu);
+    if (token) fd.append('__RequestVerificationToken', token);
+
+    const res = await fetch('/Index?handler=EvaluateFaaliyet', { method: 'POST', body: fd });
+    const result = await res.json();
+
+    if (!result.success) {
+        Swal.fire('Hata', result.message || 'İşlem başarısız.', 'error');
+        return;
+    }
+
+    if (result.yeniToplamOnayPuan) {
+        const mdlScore = document.getElementById('mdlScore');
+        if (mdlScore) mdlScore.textContent = result.yeniToplamOnayPuan;
+        const mdlOnayInput = document.getElementById('mdlOnaylananPuan');
+        if (mdlOnayInput) mdlOnayInput.value = result.yeniToplamOnayPuan;
+    }
+
+    const basvuruId = document.getElementById('reviseId')?.value;
+    if (basvuruId) {
+        const detailRes = await fetch('/Index?handler=ApplicationDetails&id=' + basvuruId);
+        const detailData = await detailRes.json();
+        renderKomisyonFaaliyetVeDosyalar(detailData);
+    }
+
+    Swal.fire({ icon: 'success', title: 'Kaydedildi', text: `Faaliyet durumu: ${result.durum}`, timer: 1400, showConfirmButton: false });
+}
+
+function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
+    const container = document.getElementById('userFilesList');
+    if (!container) return;
+
+    const faaliyetler = Array.isArray(data.faaliyetler) ? data.faaliyetler : [];
+    const tumDosyalar = Array.isArray(data.dosyalar) ? data.dosyalar : [];
+    window.__taslakRevizeCevaplari = {};
+
+    if (faaliyetler.length === 0) {
+        renderUserFilesWithNotes(tumDosyalar, 'userFilesList', false, isItemBasedRevision);
+        return;
+    }
+
+    container.innerHTML = '';
+
+    const hasTaslak = (txt) => typeof txt === 'string' && txt.split(/\r?\n/).some(s => s.trim().startsWith('[TASLAK]'));
+
+    if (data.durumId === 5 && faaliyetler.some(f => f.durum === 'Revize' && hasTaslak(f.revizeCevabi))) {
+        const bilgi = document.createElement('div');
+        bilgi.className = 'alert alert-info py-2 px-3 small d-flex justify-content-between align-items-center gap-2 mb-3';
+        bilgi.innerHTML = `
+            <div>
+                <i class="bi bi-info-circle-fill me-1"></i>
+                <strong>Taslak Kaydedildi:</strong> Cevabınızın komisyona iletilmesi için <strong>"Düzenle ve Yeniden Gönder"</strong> sekmesinden <strong>"Değişiklikleri Gönder"</strong> butonuna basmalısınız.
+            </div>
+            <button type="button" class="btn btn-sm btn-primary flex-shrink-0" onclick="document.getElementById('edit-tab')?.click()">
+                Sekmeye Git
+            </button>`;
+        container.appendChild(bilgi);
+    }
+
+    faaliyetler.forEach((f, idx) => {
+        const card = document.createElement('div');
+        card.className = `border rounded p-3 mb-2 bg-white shadow-sm ${f.durum === 'Revize' ? 'border-warning' : ''}`;
+
+        let taslakMesaj = '';
+        if (f.revizeCevabi) {
+            const taslakSatir = f.revizeCevabi.split(/\r?\n/).find(s => s.trim().startsWith('[TASLAK]'));
+            if (taslakSatir) {
+                const mt = /^\[TASLAK\]\s*(?:\([^)]+\):?\s*)?(.*)$/.exec(taslakSatir.trim());
+                if (mt) taslakMesaj = (mt[1] || '').replace(/\\n/g, '\n');
+            }
+        }
+        if (taslakMesaj) window.__taslakRevizeCevaplari[f.id] = taslakMesaj;
+
+        const butonMetni = taslakMesaj
+            ? '<i class="bi bi-pencil-square me-1"></i> Revize Cevabını Düzenle'
+            : '<i class="bi bi-reply me-1"></i> Revize Cevabı Yaz';
+
+        const revizeCevapButonu = (data.durumId === 5 && f.durum === 'Revize')
+            ? `<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="writeRevizeCevabi(${f.id})">
+                   ${butonMetni}
+               </button>`
+            : '';
+
+        card.innerHTML = `
+            <div class="d-flex justify-content-between align-items-start gap-2">
+                <div style="flex:1;">
+                    <div class="fw-bold small">${idx + 1}. Puan: ${Number(f.onayPuan ?? f.beyanPuan).toFixed(2)}
+                        <span class="text-muted fw-normal">| Sayı/Sıra: / ${f.kisiSayisi} / ${f.yazarSirasi} | Yıl: ${f.yil || '-'}</span>
+                    </div>
+                    <div class="fw-semibold mt-1" style="font-size:13.5px;">${escSiteHtml(f.faaliyetAdi)}</div>
+                    ${f.dosyaYolu ? `<div class="small mt-1"><a href="${f.dosyaYolu}" target="_blank"><i class="bi bi-file-earmark-pdf text-danger me-1"></i>${escSiteHtml(f.dosyaAdi)}</a></div>` : ''}
+                    ${renderRevizeSohbetHtml(f)}
+                    ${revizeCevapButonu}
+                </div>
+                <div>${getFaaliyetBadge(f.durum)}</div>
+            </div>
+        `;
+        container.appendChild(card);
+    });
+
+    const genelDosyalar = tumDosyalar.filter(d => !d.basvuruFaaliyetId);
+    if (genelDosyalar.length > 0) {
+        const sub = document.createElement('div');
+        sub.id = 'userGenelDosyalarSub';
+        sub.className = 'mt-3';
+        container.appendChild(sub);
+        renderUserFilesWithNotes(genelDosyalar, 'userGenelDosyalarSub', false, isItemBasedRevision);
+    }
+}
+
+async function writeRevizeCevabi(faaliyetId) {
+    const mevcutTaslak = (window.__taslakRevizeCevaplari && window.__taslakRevizeCevaplari[faaliyetId]) || '';
+
+    const { value: cevap } = await Swal.fire({
+        title: mevcutTaslak ? 'Revize Cevabını Düzenle' : 'Revize Cevabı Yaz',
+        input: 'textarea',
+        inputValue: mevcutTaslak,
+        inputPlaceholder: 'Örn: İlgili makalenin istenen sayfaları görünecek şekilde güncellenmiştir.',
+        showCancelButton: true,
+        confirmButtonText: 'Taslağa Kaydet',
+        cancelButtonText: 'İptal',
+        inputValidator: (v) => (!v || v.trim().length < 5) ? 'En az 5 karakter yazınız.' : null
+    });
+    if (!cevap) return;
+
+    const token = document.querySelector('input[name="__RequestVerificationToken"]')?.value || '';
+    const fd = new FormData();
+    fd.append('faaliyetId', faaliyetId);
+    fd.append('revizeCevabi', cevap);
+    if (token) fd.append('__RequestVerificationToken', token);
+
+    const res = await fetch('/Index?handler=SaveFaaliyetRevizeCevabi', { method: 'POST', body: fd });
+    const result = await res.json();
+    if (!result.success) {
+        Swal.fire('Hata', result.message || 'Taslağa kaydedilemedi.', 'error');
+        return;
+    }
+
+    if (window.__currentUserBasvuruId) {
+        const detailRes = await fetch('/Index?handler=ApplicationDetails&id=' + window.__currentUserBasvuruId);
+        const detailData = await detailRes.json();
+        renderUserFaaliyetVeDosyalar(detailData, true);
+    }
+
+    Swal.fire({
+        icon: 'info',
+        title: 'Taslağa Kaydedildi',
+        html: 'Cevabınız taslağa kaydedildi.<br><small class="text-muted">Komisyona göndermek için <b>"Düzenle ve Yeniden Gönder"</b> sekmesinden <b>"Değişiklikleri Gönder"</b> butonuna basmalısınız.</small>',
+        confirmButtonText: 'Tamam'
+    });
+}
 document.addEventListener('DOMContentLoaded', initializeSearchableSelects);

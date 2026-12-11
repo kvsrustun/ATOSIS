@@ -276,6 +276,8 @@ namespace ATOSIS.Services
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = "Proje",
+                    KategoriKodu = "PROJE",
+                    MaddeKodu = "PROJE_1",
                     Ad = ad,
                     Tarih = yil?.ToString() ?? tarihMetin,
                     Detay = detay,
@@ -335,6 +337,8 @@ namespace ATOSIS.Services
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = "Araştırma",
+                    KategoriKodu = "ARASTIRMA",
+                    MaddeKodu = "ARASTIRMA_1",
                     Ad = ad,
                     Tarih = yil?.ToString() ?? tarihStr,
                     Detay = detay,
@@ -431,9 +435,16 @@ namespace ATOSIS.Services
                 string birlesik = $"{ad} {detay} {editorAdi} {bolumAdi}";
                 decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync(kategoriTur, birlesik, yil, unvanId);
 
-                string maddeKodu = (kategoriTur == "Makale" || kategoriTur == "Editörlük")
-                    ? BelirleYayinMaddeKodu(yayinTuruAdi, endeksAdi, kapsam)
-                    : Norm(kategoriTur).Replace(" ", "_");
+                string anaKategori = kategoriTur == "Bildiri" ? "BILDIRI" : "YAYIN";
+                string maddeKodu = kategoriTur switch
+                {
+                    "Makale" or "Editörlük" => BelirleYayinMaddeKodu(yayinTuruAdi, endeksAdi, kapsam),
+                    "Kitap" => "KITAP_1",
+                    "Kitap Bölümü" => "KITAP_2",
+                    "Ses/Görüntü Kaydı" => "SES_1",
+                    "Bildiri" => "BILDIRI_1",
+                    _ => "YAYIN_4"
+                };
 
                 int kisiSayisi = string.IsNullOrWhiteSpace(yazarAdi)
                     ? 1
@@ -442,11 +453,12 @@ namespace ATOSIS.Services
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = kategoriTur,
+                    KategoriKodu = anaKategori,
+                    MaddeKodu = maddeKodu,
                     Ad = ad,
                     Tarih = yil?.ToString() ?? yilStr,
                     Detay = detay,
                     Puan = puan,
-                    MaddeKodu = maddeKodu,
                     KisiSayisi = kisiSayisi > 0 ? kisiSayisi : 1,
                     YazarSirasi = 1
                 });
@@ -494,9 +506,12 @@ namespace ATOSIS.Services
 
                 decimal puan = await _academic.HesaplaYoksisSatirPuaniAsync(kategoriTur, $"{ad} {detay}", yil, unvanId);
 
+                bool tasarimMi = kategoriTur == "Tasarım";
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = kategoriTur,
+                    KategoriKodu = tasarimMi ? "TASARIM" : "SERGI",
+                    MaddeKodu = tasarimMi ? "TASARIM_1" : "SERGI_1",
                     Ad = ad,
                     Tarih = yil?.ToString() ?? basTarih,
                     Detay = detay,
@@ -539,6 +554,8 @@ namespace ATOSIS.Services
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = "Patent",
+                    KategoriKodu = "PATENT",
+                    MaddeKodu = "PATENT_1",
                     Ad = ad,
                     Tarih = yil?.ToString() ?? tarih,
                     Detay = detay,
@@ -581,6 +598,8 @@ namespace ATOSIS.Services
                         hedef.Add(new YoksisFaaliyetDto
                         {
                             Tur = "Atıf",
+                            KategoriKodu = "ATIF",
+                            MaddeKodu = "ATIF_1",
                             Ad = ad,
                             Tarih = yil.Value.ToString(),
                             Detay = detay,
@@ -607,6 +626,8 @@ namespace ATOSIS.Services
                         hedef.Add(new YoksisFaaliyetDto
                         {
                             Tur = "Atıf",
+                            KategoriKodu = "ATIF",
+                            MaddeKodu = "ATIF_1",
                             Ad = $"Toplam Atıf Sayısı ({toplamAtif} adet)",
                             Tarih = DateTime.UtcNow.Year.ToString(),
                             Detay = detay,
@@ -654,6 +675,8 @@ namespace ATOSIS.Services
                 hedef.Add(new YoksisFaaliyetDto
                 {
                     Tur = "Ödül",
+                    KategoriKodu = "ODUL",
+                    MaddeKodu = "ODUL_1",
                     Ad = ad,
                     Tarih = yil?.ToString() ?? tarih,
                     Detay = detay,
