@@ -961,11 +961,15 @@ function openReviewModal(id, options) {
             const nameEl = document.getElementById('mdlName');
             if (nameEl) nameEl.textContent = data.adSoyad;
 
+            const beyanEl = document.getElementById('mdlBeyanPuan');
+            if (beyanEl) {
+                beyanEl.textContent = data.beyanPuan || '0.00';
+            }
             const scoreEl = document.getElementById('mdlScore');
             if (scoreEl) {
-                scoreEl.textContent = (data.onaylananPuan && data.onaylananPuan !== "0.00")
+                scoreEl.textContent = (data.onaylananPuan !== null && data.onaylananPuan !== undefined && data.onaylananPuan !== "")
                     ? data.onaylananPuan
-                    : data.beyanPuan;
+                    : (data.beyanPuan || '0.00');
             }
 
             const objectionPanel = document.getElementById('objectionTextPanel');
@@ -2518,11 +2522,27 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
         const card = document.createElement('div');
         card.className = `border rounded p-3 mb-2 bg-white shadow-sm ${f.durum === 'Revize' ? 'border-warning' : ''}`;
 
-        const revizeCevapButonu = (data.durumId === 5 && f.durum === 'Revize')
-            ? `<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="writeRevizeCevabi(${f.id})">
-                   <i class="bi bi-reply me-1"></i> Revize Cevabı Yaz
-               </button>`
-            : '';
+        const gruplar = Array.isArray(f.revizeGruplari) && f.revizeGruplari.length > 0 ? f.revizeGruplari : null;
+        let sohbetVeButonHtml = '';
+
+        if (gruplar) {
+            sohbetVeButonHtml = gruplar.map(g => {
+                const grupSohbet = renderRevizeSohbetHtml({ revizeNotu: g.revizeNotu, revizeCevabi: g.revizeCevabi });
+                const btn = (data.durumId === 5 && f.durum === 'Revize')
+                    ? `<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="writeRevizeCevabi(${f.id}, ${g.hedefKullaniciId})">
+                           <i class="bi bi-reply me-1"></i> Revize Cevabı Yaz (${escSiteHtml(g.hedefAdSoyad)})
+                       </button>`
+                    : '';
+                return `<div class="mt-2">${grupSohbet}${btn}</div>`;
+            }).join('');
+        } else {
+            const btn = (data.durumId === 5 && f.durum === 'Revize')
+                ? `<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="writeRevizeCevabi(${f.id})">
+                       <i class="bi bi-reply me-1"></i> Revize Cevabı Yaz
+                   </button>`
+                : '';
+            sohbetVeButonHtml = `${renderRevizeSohbetHtml(f)}${btn}`;
+        }
 
         card.innerHTML = `
             <div class="d-flex justify-content-between align-items-start gap-2">
@@ -2532,8 +2552,7 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
                     </div>
                     <div class="fw-semibold mt-1" style="font-size:13.5px;">${escSiteHtml(f.faaliyetAdi)}</div>
                     ${f.dosyaYolu ? `<div class="small mt-1"><a href="${f.dosyaYolu}" target="_blank"><i class="bi bi-file-earmark-pdf text-danger me-1"></i>${escSiteHtml(f.dosyaAdi)}</a></div>` : ''}
-                    ${renderRevizeSohbetHtml(f)}
-                    ${revizeCevapButonu}
+                    ${sohbetVeButonHtml}
                 </div>
                 <div>${getFaaliyetBadge(f.durum)}</div>
             </div>
@@ -2551,7 +2570,7 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
     }
 }
 
-async function writeRevizeCevabi(faaliyetId) {
+async function writeRevizeCevabi(faaliyetId, hedefKullaniciId = null) {
     const { value: cevap } = await Swal.fire({
         title: 'Revize Cevabı Yaz',
         input: 'textarea',
@@ -2567,6 +2586,7 @@ async function writeRevizeCevabi(faaliyetId) {
     const fd = new FormData();
     fd.append('faaliyetId', faaliyetId);
     fd.append('revizeCevabi', cevap);
+    if (hedefKullaniciId) fd.append('hedefKullaniciId', hedefKullaniciId);
     if (token) fd.append('__RequestVerificationToken', token);
 
     const res = await fetch('/Index?handler=SaveFaaliyetRevizeCevabi', { method: 'POST', body: fd });

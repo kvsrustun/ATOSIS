@@ -31,7 +31,7 @@ namespace ATOSIS.Models
 
         [MaxLength(50)]
         public string HedefView { get; set; } = "dashboard";
-
+        public int? HedefRolId { get; set; }
         public bool OkunduMu { get; set; }
 
         public DateTime OlusturmaTarihi { get; set; } = DateTime.Now;

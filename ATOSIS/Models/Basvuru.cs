@@ -36,5 +36,7 @@ namespace ATOSIS.Models
         public string? SonKararAciklama { get; set; }
 
         public bool BeyanOnay { get; set; }
+        public int BirimRevizeSayisi { get; set; } = 0;
+        public int AtddikRevizeSayisi { get; set; } = 0;
     }
 }

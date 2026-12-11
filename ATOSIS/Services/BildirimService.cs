@@ -132,33 +132,39 @@ namespace ATOSIS.Services
             var adSoyad = AdSoyad(kullanici);
             var kod = BasvuruKodu(basvuru);
 
-            if (atddikRevize)
+            // Sadece bu başvuruda revize mesajı göndermiş veya Revize (KararId=5) oyu vermiş KİŞİSEL üyeleri bul
+            var mesajGonderenUyeIds = await _context.BasvuruRevizeMesajlari.AsNoTracking()
+                .Where(m => m.BasvuruId == basvuru.Id && m.GonderenRol == "KOMISYON")
+                .Select(m => m.GonderenKullaniciId)
+                .Distinct()
+                .ToListAsync();
+
+            var revizeOyuVerenUyeIds = await _context.KomisyonDegerlendirmeleri.AsNoTracking()
+                .Include(kd => kd.KomisyonUye)
+                .Where(kd => kd.BasvuruId == basvuru.Id && kd.KararId == 5 && kd.KomisyonUye != null)
+                .Select(kd => kd.KomisyonUye!.KullaniciId)
+                .Distinct()
+                .ToListAsync();
+
+            var hedefUyeIds = mesajGonderenUyeIds
+                .Union(revizeOyuVerenUyeIds)
+                .Distinct()
+                .ToList();
+
+            int hedefRolId = atddikRevize ? 4 : 3;
+            string tip = atddikRevize ? "REVIZE_TAMAMLANDI_ATDDIK" : "REVIZE_TAMAMLANDI_BIRIM";
+            string komisyonAdi = atddikRevize ? "ATDDİK incelemesine" : "Birim Komisyonuna";
+
+            foreach (var uyeId in hedefUyeIds)
             {
-                var atddikUyeleri = await GetAtddikKomisyonUyeKullaniciIdleriAsync();
-                foreach (var uyeId in atddikUyeleri)
-                {
-                    await OlusturAsync(
-                        uyeId,
-                        basvuru.Id,
-                        "REVIZE_TAMAMLANDI_ATDDIK",
-                        "Revize Tamamlandı",
-                        $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. ATDDİK incelemesine geri gönderildi.",
-                        "incoming-apps");
-                }
-            }
-            else if (kullanici?.FakultesiId != null)
-            {
-                var birimUyeleri = await GetBirimKomisyonUyeKullaniciIdleriAsync(kullanici.FakultesiId.Value, kullanici.BolumId);
-                foreach (var uyeId in birimUyeleri)
-                {
-                    await OlusturAsync(
-                        uyeId,
-                        basvuru.Id,
-                        "REVIZE_TAMAMLANDI_BIRIM",
-                        "Revize Tamamlandı",
-                        $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. Birim Komisyonuna geri gönderildi.",
-                        "incoming-apps");
-                }
+                await OlusturAsync(
+                    uyeId,
+                    basvuru.Id,
+                    tip,
+                    "Revize Tamamlandı",
+                    $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. {komisyonAdi} geri gönderildi.",
+                    "incoming-apps",
+                    hedefRolId);
             }
         }
 
@@ -182,7 +188,7 @@ namespace ATOSIS.Services
             }
         }
 
-        private async Task OlusturAsync(int kullaniciId, int? basvuruId, string tip, string baslik, string mesaj, string hedefView)
+        private async Task OlusturAsync(int kullaniciId, int? basvuruId, string tip, string baslik, string mesaj, string hedefView, int? hedefRolId = null)
         {
             _context.Bildirimler.Add(new Bildirim
             {
@@ -192,6 +198,7 @@ namespace ATOSIS.Services
                 Baslik = baslik,
                 Mesaj = mesaj,
                 HedefView = hedefView,
+                HedefRolId = hedefRolId,
                 OkunduMu = false,
                 OlusturmaTarihi = DateTime.Now
             });

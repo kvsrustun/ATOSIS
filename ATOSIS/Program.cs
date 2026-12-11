@@ -68,6 +68,8 @@ using (var scope = app.Services.CreateScope())
     ATOSIS.Data.DbMigration202606Bildirim.Apply(db);
     ATOSIS.Data.DbMigration202607BireyselIstisna.Apply(db);
     ATOSIS.Data.DbMigration202608BasvuruFaaliyet.Apply(db);
+    ATOSIS.Data.DbMigration202609RevizeGizlilik.Apply(db);
+    DbMigration202610FaaliyetKisiselOy.Apply(db);
 }
 
 if (!app.Environment.IsDevelopment())

@@ -687,10 +687,23 @@ namespace ATOSIS.Pages
                     return new JsonResult(new { success = false, message = "Bu belge üzerinde işlem yetkiniz yok." });
             }
 
-            dosya.RevizeNotu = $"({currentUserName}) " + note;
+            if (dosya.Basvuru != null)
+            {
+                _context.BasvuruRevizeMesajlari.Add(new BasvuruRevizeMesaj
+                {
+                    BasvuruId = dosya.BasvurularId,
+                    BasvuruFaaliyetId = dosya.BasvuruFaaliyetId,
+                    GonderenKullaniciId = userId.Value,
+                    AliciKullaniciId = dosya.Basvuru.KullaniciId,
+                    GonderenRol = "KOMISYON",
+                    Mesaj = note.Trim(),
+                    TaslakMi = false,
+                    OlusturulmaTarihi = DateTime.Now
+                });
+            }
 
             await _context.SaveChangesAsync();
-            await _logService.LogYazAsync(userId, "DOSYA_NOTU_KAYDET", $"Dosya (ID:{fileId}) için revize notu kaydedildi. Not: {dosya.RevizeNotu}", "BasvuruDosyalari", fileId);
+            await _logService.LogYazAsync(userId, "DOSYA_NOTU_KAYDET", $"Dosya (ID:{fileId}) için kişisel revize notu kaydedildi.", "BasvuruDosyalari", fileId);
             return new JsonResult(new { success = true });
         }
 
@@ -728,15 +741,34 @@ namespace ATOSIS.Pages
             }
 
             karar = (karar ?? "").Trim();
+            int hedefRolId = selectedRolId == 4 ? 4 : 3;
+
+            var kisiselOy = await _context.BasvuruFaaliyetDegerlendirmeleri
+                .FirstOrDefaultAsync(d => d.BasvuruFaaliyetId == faaliyet.Id
+                                       && d.KullaniciId == userId.Value
+                                       && d.RolId == hedefRolId);
+
+            if (kisiselOy == null)
+            {
+                kisiselOy = new BasvuruFaaliyetDegerlendirme
+                {
+                    BasvurularId = faaliyet.BasvurularId,
+                    BasvuruFaaliyetId = faaliyet.Id,
+                    KullaniciId = userId.Value,
+                    RolId = hedefRolId
+                };
+                _context.BasvuruFaaliyetDegerlendirmeleri.Add(kisiselOy);
+            }
+
             if (karar == "Onayla")
             {
                 decimal yeniPuan = faaliyet.BeyanPuan;
                 if (!string.IsNullOrWhiteSpace(onayPuan) && TryParseDecimalFlexible(onayPuan, out var parsedPuan))
                     yeniPuan = Math.Max(0m, parsedPuan);
 
-                faaliyet.Durum = "Onaylandı";
-                faaliyet.OnayPuan = yeniPuan;
-                faaliyet.RevizeNotu = null;
+                kisiselOy.Durum = "Onaylandı";
+                kisiselOy.OnayPuan = yeniPuan;
+                kisiselOy.RevizeNotu = null;
             }
             else if (karar == "Revize")
             {
@@ -744,77 +776,67 @@ namespace ATOSIS.Pages
                 if (string.IsNullOrWhiteSpace(revizeNotu) || revizeNotu.Length < 5)
                     return new JsonResult(new { success = false, message = "Revize notu en az 5 karakter olmalıdır." });
 
-                faaliyet.Durum = "Revize";
-                faaliyet.OnayPuan = null;
-
                 var yeniNotSatiri = $"[{DateTime.Now:dd.MM.yyyy HH:mm:ss}] ({currentUserName}): {revizeNotu}";
-                faaliyet.RevizeNotu = string.IsNullOrWhiteSpace(faaliyet.RevizeNotu)
+                kisiselOy.Durum = "Revize";
+                kisiselOy.OnayPuan = null;
+                kisiselOy.RevizeNotu = string.IsNullOrWhiteSpace(kisiselOy.RevizeNotu)
                     ? yeniNotSatiri
-                    : $"{faaliyet.RevizeNotu}\n{yeniNotSatiri}";
-
-                var bagliDosyalar = await _context.BasvuruDosyalari
-                    .Where(d => d.BasvurularId == faaliyet.BasvurularId && d.BasvuruFaaliyetId == faaliyet.Id)
-                    .ToListAsync();
-                foreach (var d in bagliDosyalar)
-                {
-                    d.RevizeNotu = string.IsNullOrWhiteSpace(d.RevizeNotu)
-                        ? yeniNotSatiri
-                        : $"{d.RevizeNotu}\n{yeniNotSatiri}";
-                }
+                    : $"{kisiselOy.RevizeNotu}\n{yeniNotSatiri}";
             }
             else if (karar == "Reddet")
             {
-                faaliyet.Durum = "Reddedildi";
-                faaliyet.OnayPuan = 0m;
-                if (!string.IsNullOrWhiteSpace(revizeNotu))
-                    faaliyet.RevizeNotu = $"({currentUserName}) {revizeNotu.Trim()}";
+                kisiselOy.Durum = "Reddedildi";
+                kisiselOy.OnayPuan = 0m;
+                kisiselOy.RevizeNotu = !string.IsNullOrWhiteSpace(revizeNotu)
+                    ? $"({currentUserName}) {revizeNotu.Trim()}"
+                    : null;
             }
             else
             {
                 return new JsonResult(new { success = false, message = "Geçersiz karar." });
             }
 
-            // Bağlı kanıt dosyasındaki revize notunu da senkronize et (mevcut revize ekranıyla uyumlu kalsın)
-            var bagliDosya = await _context.BasvuruDosyalari
-                .FirstOrDefaultAsync(d => d.BasvuruFaaliyetId == faaliyet.Id);
-            if (bagliDosya != null)
-            {
-                bagliDosya.RevizeNotu = faaliyet.Durum == "Revize" ? faaliyet.RevizeNotu : null;
-            }
-
+            kisiselOy.Tarih = DateTime.Now;
             await _context.SaveChangesAsync();
 
-            // Başvurunun toplam onaylanan puanını (kategori tavanı 30, genel tavan 100) yeniden hesapla
+            // Sadece bu komisyon üyesinin kendi güncel onay puanını hesapla (diğer üyeleri etkilemez)
             var tumFaaliyetler = await _context.BasvuruFaaliyetleri
                 .AsNoTracking()
                 .Where(f => f.BasvurularId == faaliyet.BasvurularId)
                 .ToListAsync();
 
+            var uyeOylariMap = await _context.BasvuruFaaliyetDegerlendirmeleri
+                .AsNoTracking()
+                .Where(d => d.BasvurularId == faaliyet.BasvurularId
+                         && d.KullaniciId == userId.Value
+                         && d.RolId == hedefRolId)
+                .ToDictionaryAsync(d => d.BasvuruFaaliyetId);
+
             var katToplam = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in tumFaaliyetler)
             {
-                if (item.Durum == "Reddedildi") continue;
-                decimal p = item.OnayPuan ?? item.BeyanPuan;
+                uyeOylariMap.TryGetValue(item.Id, out var oy);
+                if (oy?.Durum == "Reddedildi") continue;
+                decimal p = oy?.OnayPuan ?? item.BeyanPuan;
                 var kat = string.IsNullOrWhiteSpace(item.KategoriKodu) ? "GENEL" : item.KategoriKodu;
                 katToplam[kat] = (katToplam.TryGetValue(kat, out var cur) ? cur : 0m) + p;
             }
-            decimal yeniToplam = Math.Min(100m, katToplam.Values.Sum(v => Math.Min(30m, v)));
-            faaliyet.Basvuru.OnaylananPuan = yeniToplam;
 
-            await _context.SaveChangesAsync();
-            await _logService.LogYazAsync(userId, "FAALIYET_DEGERLENDIRME", $"Faaliyet #{faaliyetId} -> {faaliyet.Durum} (Puan: {faaliyet.OnayPuan})", "BasvuruFaaliyetleri", faaliyetId);
+            decimal yeniToplam = Math.Min(100m, katToplam.Values.Sum(v => Math.Min(30m, v)));
+
+            await _logService.LogYazAsync(userId, "FAALIYET_DEGERLENDIRME", $"Üye #{userId} Faaliyet #{faaliyetId} -> {kisiselOy.Durum} (Puan: {kisiselOy.OnayPuan})", "BasvuruFaaliyetDegerlendirmeleri", kisiselOy.Id);
 
             return new JsonResult(new
             {
                 success = true,
-                durum = faaliyet.Durum,
-                onayPuan = faaliyet.OnayPuan,
-                revizeNotu = faaliyet.RevizeNotu,
+                durum = kisiselOy.Durum,
+                onayPuan = kisiselOy.OnayPuan,
+                revizeNotu = kisiselOy.RevizeNotu,
                 yeniToplamOnayPuan = FormatScoreInvariant(yeniToplam)
             });
         }
 
-        public async Task<IActionResult> OnPostSaveFaaliyetRevizeCevabiAsync(int faaliyetId, string revizeCevabi)
+        public async Task<IActionResult> OnPostSaveFaaliyetRevizeCevabiAsync(int faaliyetId, string revizeCevabi, int? hedefKullaniciId = null)
         {
             var userId = HttpContext.Session.GetInt32("UserId");
             if (!userId.HasValue)
@@ -834,17 +856,42 @@ namespace ATOSIS.Pages
             if (faaliyet.Basvuru.DurumId != 5)
                 return new JsonResult(new { success = false, message = "Başvuru revize aşamasında değil." });
 
+            // Hedef komisyon üyesinin kendi değerlendirme satırını bul (diğer üyeler kesinlikle göremez)
+            var hedefKayitQuery = _context.BasvuruFaaliyetDegerlendirmeleri
+                .Where(d => d.BasvuruFaaliyetId == faaliyetId && d.Durum == "Revize");
+
+            if (hedefKullaniciId.HasValue && hedefKullaniciId.Value > 0)
+                hedefKayitQuery = hedefKayitQuery.Where(d => d.KullaniciId == hedefKullaniciId.Value);
+
+            var hedefKayit = await hedefKayitQuery
+                .OrderByDescending(d => d.Tarih)
+                .FirstOrDefaultAsync();
+
             var currentUserName = HttpContext.Session.GetString("UserName") ?? "Başvuran";
             var temizCevap = cevap.Trim().Replace("\r\n", "\n").Replace("\n", "\\n");
             var yeniTaslak = $"[TASLAK] ({currentUserName}): {temizCevap}";
 
-            var mevcutSatirlar = (faaliyet.RevizeCevabi ?? "")
-                .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
-                .Where(s => !s.TrimStart().StartsWith("[TASLAK]"))
-                .ToList();
+            if (hedefKayit != null)
+            {
+                var mevcutSatirlar = (hedefKayit.RevizeCevabi ?? "")
+                    .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(s => !s.TrimStart().StartsWith("[TASLAK]"))
+                    .ToList();
+                mevcutSatirlar.Add(yeniTaslak);
 
-            mevcutSatirlar.Add(yeniTaslak);
-            faaliyet.RevizeCevabi = string.Join("\n", mevcutSatirlar);
+                hedefKayit.RevizeCevabi = string.Join("\n", mevcutSatirlar);
+                hedefKayit.Tarih = DateTime.Now;
+            }
+            else
+            {
+                // Eski ortak kayıtlar için geri uyumluluk
+                var mevcutSatirlar = (faaliyet.RevizeCevabi ?? "")
+                    .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(s => !s.TrimStart().StartsWith("[TASLAK]"))
+                    .ToList();
+                mevcutSatirlar.Add(yeniTaslak);
+                faaliyet.RevizeCevabi = string.Join("\n", mevcutSatirlar);
+            }
 
             await _context.SaveChangesAsync();
             return new JsonResult(new { success = true, revizeCevabi = cevap });
@@ -1788,7 +1835,8 @@ namespace ATOSIS.Pages
                     .FirstOrDefaultAsync(b => b.Id == id);
 
                 if (basvuru == null) return NotFound();
-
+                if (!userId.HasValue) return Unauthorized();
+                if (!isCommission && basvuru.KullaniciId != userId.Value) return Forbid();
                 bool isStandardUser = !isCommission;
 
                 var itirazNotuRaw = await _context.BasvuruDegerlendirmeNotlari
@@ -1819,9 +1867,10 @@ namespace ATOSIS.Pages
                     }
                 }
 
-                var dosyalar = await _context.BasvuruDosyalari
+                var dosyalarRaw = await _context.BasvuruDosyalari
+                    .AsNoTracking()
                     .Where(d => d.BasvurularId == id)
-                    .Select(d => new { d.Id, d.DosyaYolu, d.DosyaAdi, d.RevizeNotu, d.BasvuruFaaliyetId })
+                    .Select(d => new { d.Id, d.DosyaYolu, d.DosyaAdi, d.BasvuruFaaliyetId })
                     .ToListAsync();
 
                 var faaliyetlerRaw = await _context.BasvuruFaaliyetleri
@@ -1829,6 +1878,24 @@ namespace ATOSIS.Pages
                     .Where(f => f.BasvurularId == id)
                     .OrderBy(f => f.Id)
                     .ToListAsync();
+
+                var gorunurRevizeMesajlari = await _context.BasvuruRevizeMesajlari
+                    .AsNoTracking()
+                    .Where(m => m.BasvuruId == id
+                             && (m.GonderenKullaniciId == userId.Value || m.AliciKullaniciId == userId.Value)
+                             && (!isCommission || !m.TaslakMi))
+                    .OrderBy(m => m.OlusturulmaTarihi)
+                    .ToListAsync();
+
+                var mesajTarafIds = gorunurRevizeMesajlari
+                    .SelectMany(m => new[] { m.GonderenKullaniciId, m.AliciKullaniciId })
+                    .Distinct()
+                    .ToList();
+
+                var mesajAdMap = await _context.Kullanicilar
+                    .AsNoTracking()
+                    .Where(k => mesajTarafIds.Contains(k.Id))
+                    .ToDictionaryAsync(k => k.Id, k => $"{k.Ad} {k.Soyad}".Trim());
 
                 var tumNotlarRaw = await _context.BasvuruDegerlendirmeNotlari
                     .Where(n => n.BasvuruId == id)
@@ -1858,11 +1925,53 @@ namespace ATOSIS.Pages
                 bool isAppealFinal = (basvuru.SonKararAciklama != null && basvuru.SonKararAciklama.Contains("İTİRAZ")) || basvuru.DurumId == 7;
 
                 string gosterilecekDurum = basvuru.Durum?.DurumAciklamasi ?? "Bilinmiyor";
-                bool detaylariGoster = isStaff; 
+                bool detaylariGoster = isStaff;
 
-                decimal gosterilecekPuanValue = (basvuru.OnaylananPuan.HasValue && basvuru.OnaylananPuan.Value > 0)
-                                               ? basvuru.OnaylananPuan.Value
-                                               : (basvuru.BeyanEdilenPuan ?? 0);
+                var uyeFaaliyetDegerlendirmeleri = (isCommission && userId.HasValue && (selectedRolId == 3 || selectedRolId == 4))
+                    ? await _context.BasvuruFaaliyetDegerlendirmeleri
+                        .AsNoTracking()
+                        .Where(d => d.BasvurularId == id && d.KullaniciId == userId.Value && d.RolId == selectedRolId)
+                        .ToDictionaryAsync(d => d.BasvuruFaaliyetId)
+                    : new Dictionary<int, BasvuruFaaliyetDegerlendirme>();
+                
+                // <-- BURAYA EKLEYİN -->
+                var basvuranRevizeKayitlari = (!isCommission && basvuru.DurumId == 5)
+                    ? await _context.BasvuruFaaliyetDegerlendirmeleri
+                        .AsNoTracking()
+                        .Where(d => d.BasvurularId == id && (d.Durum == "Revize" || !string.IsNullOrEmpty(d.RevizeNotu)))
+                        .OrderBy(d => d.Tarih)
+                        .ToListAsync()
+                    : new List<BasvuruFaaliyetDegerlendirme>();
+
+                var revizeUyeAdMap = basvuranRevizeKayitlari.Any()
+                    ? await _context.Kullanicilar
+                        .AsNoTracking()
+                        .Where(u => basvuranRevizeKayitlari.Select(r => r.KullaniciId).Distinct().Contains(u.Id))
+                        .ToDictionaryAsync(u => u.Id, u => (u.Ad + " " + u.Soyad).Trim())
+                    : new Dictionary<int, string>();
+
+                decimal gosterilecekPuanValue;
+                if (isCommission && (selectedRolId == 3 || selectedRolId == 4))
+                {
+                    var uyeKatToplam = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var item in faaliyetlerRaw)
+                    {
+                        uyeFaaliyetDegerlendirmeleri.TryGetValue(item.Id, out var uyeOy);
+                        if (uyeOy?.Durum == "Reddedildi") continue;
+                        decimal p = uyeOy?.OnayPuan ?? item.BeyanPuan;
+                        var kat = string.IsNullOrWhiteSpace(item.KategoriKodu) ? "GENEL" : item.KategoriKodu;
+                        uyeKatToplam[kat] = (uyeKatToplam.TryGetValue(kat, out var cur) ? cur : 0m) + p;
+                    }
+                    gosterilecekPuanValue = faaliyetlerRaw.Count > 0
+                        ? Math.Min(100m, uyeKatToplam.Values.Sum(v => Math.Min(30m, v)))
+                        : (basvuru.BeyanEdilenPuan ?? 0m);
+                }
+                else
+                {
+                    gosterilecekPuanValue = (basvuru.OnaylananPuan.HasValue && basvuru.OnaylananPuan.Value > 0)
+                        ? basvuru.OnaylananPuan.Value
+                        : (basvuru.BeyanEdilenPuan ?? 0m);
+                }
                 bool hasAnyRevision = await _context.BasvuruDegerlendirmeNotlari.AnyAsync(n => n.BasvuruId == id && n.DurumId == 5);
                 bool hasAtddikRevision = await _context.BasvuruDegerlendirmeNotlari.AnyAsync(n => n.BasvuruId == id && n.DurumId == 5 && n.Aciklama.Contains("(ATDDİK)"));
 
@@ -1894,6 +2003,21 @@ namespace ATOSIS.Pages
                     }
                     else if (basvuru.DurumId == 7) { gosterilecekDurum = "İtiraz İnceleme Sürecinde"; detaylariGoster = true; }
                 }
+                var dosyalar = dosyalarRaw.Select(d =>
+                {
+                    var ozelKomisyonNotlari = gorunurRevizeMesajlari
+                        .Where(m => m.GonderenRol == "KOMISYON" && m.BasvuruFaaliyetId == d.BasvuruFaaliyetId)
+                        .Select(m => $"[{m.OlusturulmaTarihi:dd.MM.yyyy HH:mm:ss}] ({mesajAdMap.GetValueOrDefault(m.GonderenKullaniciId, "Komisyon")}): {m.Mesaj}");
+                    return new
+                    {
+                        d.Id,
+                        d.DosyaYolu,
+                        d.DosyaAdi,
+                        RevizeNotu = detaylariGoster ? string.Join("\n", ozelKomisyonNotlari) : null,
+                        d.BasvuruFaaliyetId
+                    };
+                }).ToList();
+
 
                 return new JsonResult(new
                 {
@@ -1912,6 +2036,54 @@ namespace ATOSIS.Pages
                     Faaliyetler = faaliyetlerRaw.Select(f =>
                     {
                         var d = dosyalar.FirstOrDefault(x => x.BasvuruFaaliyetId == f.Id);
+                        uyeFaaliyetDegerlendirmeleri.TryGetValue(f.Id, out var kisiselOy);
+                        var buFaaliyetRevizeleri = basvuranRevizeKayitlari
+                            .Where(r => r.BasvuruFaaliyetId == f.Id)
+                            .ToList();
+
+                        string gorunenDurum;
+                        decimal? gorunenOnayPuan;
+                        string? gorunenRevizeNotu = null;
+                        string? gorunenRevizeCevabi = null;
+
+                        if (!detaylariGoster)
+                        {
+                            gorunenDurum = "İnceleniyor";
+                            gorunenOnayPuan = null;
+                        }
+                        else if (isCommission && (selectedRolId == 3 || selectedRolId == 4))
+                        {
+                            gorunenDurum = kisiselOy?.Durum ?? "Beklemede";
+                            gorunenOnayPuan = kisiselOy?.OnayPuan;
+                            gorunenRevizeNotu = kisiselOy?.RevizeNotu;
+                            gorunenRevizeCevabi = !string.IsNullOrWhiteSpace(kisiselOy?.RevizeCevabi)
+                                ? string.Join("\n", kisiselOy.RevizeCevabi.Replace("\r\n", "\n").Split('\n').Where(line => !line.TrimStart().StartsWith("[TASLAK]")))
+                                : null;
+                        }
+                        else
+                        {
+                            bool faaliyetRevizede = basvuru.DurumId == 5 &&
+                                (buFaaliyetRevizeleri.Any(r => r.Durum == "Revize") || f.Durum == "Revize");
+                            gorunenDurum = faaliyetRevizede ? "Revize" : f.Durum;
+                            gorunenOnayPuan = f.OnayPuan;
+                            gorunenRevizeNotu = buFaaliyetRevizeleri.Any()
+                                ? string.Join("\n", buFaaliyetRevizeleri.Select(r => r.RevizeNotu).Where(s => !string.IsNullOrWhiteSpace(s)))
+                                : f.RevizeNotu;
+                            gorunenRevizeCevabi = buFaaliyetRevizeleri.Any()
+                                ? string.Join("\n", buFaaliyetRevizeleri.Select(r => r.RevizeCevabi).Where(s => !string.IsNullOrWhiteSpace(s)))
+                                : f.RevizeCevabi;
+                        }
+
+                        var revizeGruplari = (!isCommission && detaylariGoster)
+                            ? buFaaliyetRevizeleri.Select(r => new
+                            {
+                                HedefKullaniciId = r.KullaniciId,
+                                HedefAdSoyad = revizeUyeAdMap.TryGetValue(r.KullaniciId, out var ad) ? ad : "Komisyon Üyesi",
+                                RevizeNotu = r.RevizeNotu,
+                                RevizeCevabi = r.RevizeCevabi
+                            }).ToList()
+                            : null;
+
                         return new
                         {
                             f.Id,
@@ -1923,12 +2095,11 @@ namespace ATOSIS.Pages
                             f.KisiSayisi,
                             f.YazarSirasi,
                             f.BeyanPuan,
-                            OnayPuan = detaylariGoster ? f.OnayPuan : null,
-                            Durum = detaylariGoster ? f.Durum : "İnceleniyor",
-                            RevizeNotu = detaylariGoster ? f.RevizeNotu : null,
-                            RevizeCevabi = isCommission && !string.IsNullOrWhiteSpace(f.RevizeCevabi)
-                                ? string.Join("\n", f.RevizeCevabi.Replace("\r\n", "\n").Split('\n').Where(line => !line.TrimStart().StartsWith("[TASLAK]")))
-                                : f.RevizeCevabi,
+                            OnayPuan = gorunenOnayPuan,
+                            Durum = gorunenDurum,
+                            RevizeNotu = gorunenRevizeNotu,
+                            RevizeCevabi = gorunenRevizeCevabi,
+                            RevizeGruplari = revizeGruplari,
                             f.YoksisKaynakli,
                             DosyaId = d?.Id,
                             DosyaYolu = d?.DosyaYolu,
@@ -1942,7 +2113,9 @@ namespace ATOSIS.Pages
                     {
                         Onay = istatistik.FirstOrDefault(x => x.KararId == 3)?.Adet ?? 0,
                         Red = istatistik.FirstOrDefault(x => x.KararId == 4)?.Adet ?? 0,
-                        Revize = istatistik.FirstOrDefault(x => x.KararId == 5)?.Adet ?? 0
+                        Revize = (selectedRolId == 4 || basvuru.DurumId == 6 || isAtddikFinal)
+                            ? basvuru.AtddikRevizeSayisi
+                            : basvuru.BirimRevizeSayisi
                     }
                 });
             }
@@ -2500,37 +2673,34 @@ namespace ATOSIS.Pages
                 return RedirectToPage();
             }
 
-            var revizeliDosyalar = await _context.BasvuruDosyalari
-                .Where(d => d.BasvurularId == basvuruId && !string.IsNullOrEmpty(d.RevizeNotu))
+            var taslakMesajlar = await _context.BasvuruRevizeMesajlari
+                .Where(m => m.BasvuruId == basvuruId && m.GonderenKullaniciId == userId.Value && m.TaslakMi)
                 .ToListAsync();
 
-            if (revizeliDosyalar.Any())
+            foreach (var tm in taslakMesajlar)
             {
-                string arsivMetni = "GEÇMİŞ REVİZE NOTLARI ARŞİVLENDİ: " +
-                    string.Join(" | ", revizeliDosyalar.Select(d => $"{d.DosyaAdi}: {d.RevizeNotu}"));
-
-                _context.BasvuruDegerlendirmeNotlari.Add(new BasvuruDegerlendirmeNotu
+                tm.TaslakMi = false;
+                tm.OlusturulmaTarihi = DateTime.Now;
+            }
+            var taslakKisiselCevaplar = await _context.BasvuruFaaliyetDegerlendirmeleri
+                .Where(d => d.BasvurularId == basvuruId && d.RevizeCevabi != null && d.RevizeCevabi.Contains("[TASLAK]"))
+                .ToListAsync();
+            if (taslakKisiselCevaplar.Any())
+            {
+                var gonderimZamani2 = $"[{DateTime.Now:dd.MM.yyyy HH:mm:ss}]";
+                foreach (var k in taslakKisiselCevaplar)
                 {
-                    BasvuruId = basvuruId,
-                    Aciklama = arsivMetni,
-                    IslemTarihi = DateTime.Now,
-                    DurumId = 5
-                });
-                foreach (var dosya in revizeliDosyalar)
-                {
-                    dosya.RevizeNotu = null;
+                    k.RevizeCevabi = k.RevizeCevabi!.Replace("[TASLAK]", gonderimZamani2);
                 }
             }
-            var taslakCevapliFaaliyetler = await _context.BasvuruFaaliyetleri
-                .Where(f => f.BasvurularId == basvuruId && f.RevizeCevabi != null && f.RevizeCevabi.Contains("[TASLAK]"))
+
+            var bekleyenRevizeOylar = await _context.BasvuruFaaliyetDegerlendirmeleri
+                .Where(d => d.BasvurularId == basvuruId && d.Durum == "Revize")
                 .ToListAsync();
-            if (taslakCevapliFaaliyetler.Any())
+            foreach (var r in bekleyenRevizeOylar)
             {
-                var gonderimZamani = $"[{DateTime.Now:dd.MM.yyyy HH:mm:ss}]";
-                foreach (var f in taslakCevapliFaaliyetler)
-                {
-                    f.RevizeCevabi = f.RevizeCevabi!.Replace("[TASLAK]", gonderimZamani);
-                }
+                r.Durum = "Beklemede";
+                r.OnayPuan = null;
             }
             var sonRevizeNotu = await _context.BasvuruDegerlendirmeNotlari
                 .Where(n => n.BasvuruId == basvuruId && n.DurumId == 5)
@@ -2624,6 +2794,15 @@ namespace ATOSIS.Pages
                                 var ilgiliFaaliyet = await _context.BasvuruFaaliyetleri.FindAsync(bagliFaaliyetId.Value);
                                 if (ilgiliFaaliyet != null)
                                     ilgiliFaaliyet.Durum = "Beklemede";
+
+                                var revizeOylar = await _context.BasvuruFaaliyetDegerlendirmeleri
+                                    .Where(x => x.BasvuruFaaliyetId == bagliFaaliyetId.Value && x.Durum == "Revize")
+                                    .ToListAsync();
+                                foreach (var ro in revizeOylar)
+                                {
+                                    ro.Durum = "Beklemede";
+                                    ro.OnayPuan = null;
+                                }
                             }
 
                             // Kaydedilen son dosyayı bul ve ismine işaret koy
@@ -2820,11 +2999,11 @@ namespace ATOSIS.Pages
 
                 if (yeniDurumId == 5)
                 {
-                    // EKLEDİĞİMİZ KISIM:
                     string currentUserName = HttpContext.Session.GetString("UserName") ?? "Bilinmeyen Üye";
                     string finalNote = $"(ATDDİK) {currentUserName}: {aciklama}";
 
                     basvuru.DurumId = 5;
+                    basvuru.AtddikRevizeSayisi += 1;
                     ApplyAtddikNihaiKararNotu(basvuru, basvuruId, 5, finalNote);
                 }
                 else if (verilenOy < atddikUyeSayisi)
@@ -2843,7 +3022,10 @@ namespace ATOSIS.Pages
                     if (redSayisi > 0 && redSayisi >= onaySayisi && redSayisi >= revizeSayisi)
                         basvuru.DurumId = 4;
                     else if (revizeSayisi > 0)
+                    {
                         basvuru.DurumId = 5;
+                        basvuru.AtddikRevizeSayisi += 1;
+                    }
                     else
                         basvuru.DurumId = 3;
 
@@ -2901,6 +3083,7 @@ namespace ATOSIS.Pages
             if (yeniDurumId == 5)
             {
                 basvuru.DurumId = 5;
+                basvuru.BirimRevizeSayisi += 1;
             }
             else if (verilmisOySayisi < toplamKomisyonUyeSayisi)
             {
@@ -2919,22 +3102,15 @@ namespace ATOSIS.Pages
                 if (redSayisi > 0 && redSayisi >= onaySayisi && redSayisi >= revizeSayisi)
                     basvuru.DurumId = 4;
                 else if (revizeSayisi > 0)
+                {
                     basvuru.DurumId = 5;
+                    basvuru.BirimRevizeSayisi += 1;
+                }
                 else
                     basvuru.DurumId = 3;
             }
 
-            if (yeniDurumId == 5 && string.IsNullOrWhiteSpace(aciklama))
-            {
-                var notluDosyalar = await _context.BasvuruDosyalari
-                    .AsNoTracking()
-                    .Where(d => d.BasvurularId == basvuruId && !string.IsNullOrEmpty(d.RevizeNotu))
-                    .Select(d => $"{d.DosyaAdi}: {d.RevizeNotu}")
-                    .ToListAsync();
-
-                if (notluDosyalar.Any())
-                    aciklama = string.Join(" | ", notluDosyalar);
-            }
+            
 
             if (!string.IsNullOrWhiteSpace(aciklama))
             {
@@ -3243,7 +3419,8 @@ namespace ATOSIS.Pages
 
             // 1. TEMEL GÜVENLİK: Sadece bu kullanıcıya (UserId) ait olan satırları getir.
             IQueryable<Bildirim> query = _context.Bildirimler.AsNoTracking()
-                .Where(b => b.KullaniciId == userId.Value);
+                .Where(b => b.KullaniciId == userId.Value
+                         && (b.HedefRolId == null || b.HedefRolId == selectedRolId));
 
             // 2. ROL BAZLI TİP FİLTRELEME: 
             // Mehmet'in veritabanında 10 bildirimi olabilir ama o an hangi roldeyse sadece o role uygun "Tip"leri görmeli.
