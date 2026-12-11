@@ -36,17 +36,17 @@ namespace ATOSIS.Services
             if (kullanici?.FakultesiId == null) return;
 
             var adSoyad = AdSoyad(kullanici);
-            var birimUyeleri = await GetBirimKomisyonUyeKullaniciIdleriAsync(kullanici.FakultesiId.Value, kullanici.BolumId);
-            foreach (var uyeId in birimUyeleri)
-            {
-                await OlusturAsync(
-                    uyeId,
-                    basvuru.Id,
-                    "YENI_BASVURU_BIRIM",
-                    "Yeni Başvuru",
-                    $"{adSoyad} tarafından {kod} numaralı yeni bir başvuru oluşturuldu.",
-                    "incoming-apps");
-            }
+            var birimUyeleri = (await GetBirimKomisyonUyeKullaniciIdleriAsync(kullanici.FakultesiId.Value, kullanici.BolumId))
+                .Where(uyeId => uyeId != basvuru.KullaniciId)
+                .ToList();
+
+            await OlusturTopluAsync(
+                birimUyeleri,
+                basvuru.Id,
+                "YENI_BASVURU_BIRIM",
+                "Yeni Başvuru",
+                $"{adSoyad} tarafından {kod} numaralı yeni bir başvuru oluşturuldu.",
+                "incoming-apps");
         }
 
         public async Task BildirBirimKomisyonSonucAsync(Basvuru basvuru, int durumId)
@@ -112,54 +112,65 @@ namespace ATOSIS.Services
                 $"{kod} numaralı başvurunuz ATDDİK incelemesine sevk edildi.",
                 "user-applications");
 
-            var atddikUyeleri = await GetAtddikKomisyonUyeKullaniciIdleriAsync();
-            foreach (var uyeId in atddikUyeleri)
-            {
-                await OlusturAsync(
-                    uyeId,
-                    basvuru.Id,
-                    "YENI_BASVURU_ATDDIK",
-                    "ATDDİK — Yeni Başvuru",
-                    $"{adSoyad} — {kod} numaralı başvuru ATDDİK incelemesine geldi.",
-                    "incoming-apps");
-            }
+            var atddikUyeleri = (await GetAtddikKomisyonUyeKullaniciIdleriAsync(kullanici?.FakultesiId))
+                .Where(uyeId => uyeId != basvuru.KullaniciId)
+                .ToList();
+
+            await OlusturTopluAsync(
+                atddikUyeleri,
+                basvuru.Id,
+                "YENI_BASVURU_ATDDIK",
+                "ATDDİK — Yeni Başvuru",
+                $"{adSoyad} — {kod} numaralı başvuru ATDDİK incelemesine geldi.",
+                "incoming-apps");
         }
 
-        public async Task BildirRevizeTamamlandiAsync(Basvuru basvuru, bool atddikRevize)
+        public async Task BildirRevizeTamamlandiAsync(
+            Basvuru basvuru,
+            bool atddikRevize,
+            IEnumerable<int>? hedefKullaniciIdleri = null)
         {
             var kullanici = await _context.Kullanicilar.AsNoTracking()
                 .FirstOrDefaultAsync(k => k.Id == basvuru.KullaniciId);
             var adSoyad = AdSoyad(kullanici);
             var kod = BasvuruKodu(basvuru);
 
-            if (atddikRevize)
+            var hedefler = hedefKullaniciIdleri?
+                .Where(id => id > 0 && id != basvuru.KullaniciId)
+                .Distinct()
+                .ToList() ?? new List<int>();
+
+            // Sadece eski/manuel revize kaydında revize oyu bulunamazsa fallback uygula
+            if (hedefler.Count == 0 && hedefKullaniciIdleri == null)
             {
-                var atddikUyeleri = await GetAtddikKomisyonUyeKullaniciIdleriAsync();
-                foreach (var uyeId in atddikUyeleri)
+                if (atddikRevize)
                 {
-                    await OlusturAsync(
-                        uyeId,
-                        basvuru.Id,
-                        "REVIZE_TAMAMLANDI_ATDDIK",
-                        "Revize Tamamlandı",
-                        $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. ATDDİK incelemesine geri gönderildi.",
-                        "incoming-apps");
+                    hedefler = (await GetAtddikKomisyonUyeKullaniciIdleriAsync(kullanici?.FakultesiId))
+                        .Where(uyeId => uyeId != basvuru.KullaniciId)
+                        .ToList();
+                }
+                else if (kullanici?.FakultesiId != null)
+                {
+                    hedefler = (await GetBirimKomisyonUyeKullaniciIdleriAsync(kullanici.FakultesiId.Value, kullanici.BolumId))
+                        .Where(uyeId => uyeId != basvuru.KullaniciId)
+                        .ToList();
                 }
             }
-            else if (kullanici?.FakultesiId != null)
-            {
-                var birimUyeleri = await GetBirimKomisyonUyeKullaniciIdleriAsync(kullanici.FakultesiId.Value, kullanici.BolumId);
-                foreach (var uyeId in birimUyeleri)
-                {
-                    await OlusturAsync(
-                        uyeId,
-                        basvuru.Id,
-                        "REVIZE_TAMAMLANDI_BIRIM",
-                        "Revize Tamamlandı",
-                        $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. Birim Komisyonuna geri gönderildi.",
-                        "incoming-apps");
-                }
-            }
+
+            if (hedefler.Count == 0) return;
+
+            var tip = atddikRevize ? "REVIZE_TAMAMLANDI_ATDDIK" : "REVIZE_TAMAMLANDI_BIRIM";
+            var mesaj = atddikRevize
+                ? $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. ATDDİK incelemesine geri gönderildi."
+                : $"{adSoyad} — {kod} numaralı başvuruda revize tamamlandı. Birim Komisyonuna geri gönderildi.";
+
+            await OlusturTopluAsync(
+                hedefler,
+                basvuru.Id,
+                tip,
+                "Revize Tamamlandı",
+                mesaj,
+                "incoming-apps");
         }
 
         public async Task BildirItirazGeldiAsync(Basvuru basvuru)
@@ -169,17 +180,17 @@ namespace ATOSIS.Services
             var adSoyad = AdSoyad(kullanici);
             var kod = BasvuruKodu(basvuru);
 
-            var atddikUyeleri = await GetAtddikKomisyonUyeKullaniciIdleriAsync();
-            foreach (var uyeId in atddikUyeleri)
-            {
-                await OlusturAsync(
-                    uyeId,
-                    basvuru.Id,
-                    "ITIRAZ_GELDI",
-                    "İtiraz Bildirimi",
-                    $"{adSoyad} — {kod} numaralı başvuruya itiraz edildi.",
-                    "incoming-apps");
-            }
+            var atddikUyeleri = (await GetAtddikKomisyonUyeKullaniciIdleriAsync(kullanici?.FakultesiId))
+                .Where(uyeId => uyeId != basvuru.KullaniciId)
+                .ToList();
+
+            await OlusturTopluAsync(
+                atddikUyeleri,
+                basvuru.Id,
+                "ITIRAZ_GELDI",
+                "İtiraz Bildirimi",
+                $"{adSoyad} — {kod} numaralı başvuruya itiraz edildi.",
+                "incoming-apps");
         }
 
         private async Task OlusturAsync(int kullaniciId, int? basvuruId, string tip, string baslik, string mesaj, string hedefView)
@@ -198,6 +209,29 @@ namespace ATOSIS.Services
             await _context.SaveChangesAsync();
         }
 
+        private async Task OlusturTopluAsync(IEnumerable<int> kullaniciIdleri, int? basvuruId, string tip, string baslik, string mesaj, string hedefView)
+        {
+            var benzersizIds = kullaniciIdleri.Where(id => id > 0).Distinct().ToList();
+            if (benzersizIds.Count == 0) return;
+
+            var simdi = DateTime.Now;
+            foreach (var kullaniciId in benzersizIds)
+            {
+                _context.Bildirimler.Add(new Bildirim
+                {
+                    KullaniciId = kullaniciId,
+                    BasvuruId = basvuruId,
+                    Tip = tip,
+                    Baslik = baslik,
+                    Mesaj = mesaj,
+                    HedefView = hedefView,
+                    OkunduMu = false,
+                    OlusturmaTarihi = simdi
+                });
+            }
+            await _context.SaveChangesAsync();
+        }
+
         private static string BasvuruKodu(Basvuru basvuru) =>
             string.IsNullOrWhiteSpace(basvuru.BasvuruKod) ? $"#{basvuru.Id}" : basvuru.BasvuruKod;
 
@@ -213,15 +247,38 @@ namespace ATOSIS.Services
         private async Task<List<int>> GetBirimKomisyonUyeKullaniciIdleriAsync(int fakulteId, int? bolumId)
         {
             var komisyonlar = await _context.Komisyonlar.AsNoTracking()
-                .Where(k => k.FakulteId == fakulteId)
+                .Where(k => k.AktifMi && k.FakulteId == fakulteId)
                 .ToListAsync();
             var bounds = BuildFakulteBolumsuzBirimTurMinMax(komisyonlar);
 
-            var birimKomisyonIds = komisyonlar
+            var birimKomisyonlar = komisyonlar
                 .Where(k => KomisyonBirimSayilir(k, bounds))
-                .Where(k => bolumId == null || k.BolumId == null || k.BolumId == bolumId)
-                .Select(k => k.Id)
                 .ToList();
+
+            List<int> birimKomisyonIds;
+            if (bolumId.HasValue)
+            {
+                // Önce bölüme özel birim komisyonu var mı bak; yoksa fakülte geneli (BolumId == null) komisyonu seç
+                birimKomisyonIds = birimKomisyonlar
+                    .Where(k => k.BolumId == bolumId.Value)
+                    .Select(k => k.Id)
+                    .ToList();
+
+                if (birimKomisyonIds.Count == 0)
+                {
+                    birimKomisyonIds = birimKomisyonlar
+                        .Where(k => k.BolumId == null)
+                        .Select(k => k.Id)
+                        .ToList();
+                }
+            }
+            else
+            {
+                birimKomisyonIds = birimKomisyonlar
+                    .Where(k => k.BolumId == null)
+                    .Select(k => k.Id)
+                    .ToList();
+            }
 
             if (birimKomisyonIds.Count == 0) return new List<int>();
 
@@ -232,16 +289,42 @@ namespace ATOSIS.Services
                 .ToListAsync();
         }
 
-        private async Task<List<int>> GetAtddikKomisyonUyeKullaniciIdleriAsync()
+        private async Task<List<int>> GetAtddikKomisyonUyeKullaniciIdleriAsync(int? fakulteId = null)
         {
-            var komisyonlar = await _context.Komisyonlar.AsNoTracking().ToListAsync();
+            var komisyonlar = await _context.Komisyonlar.AsNoTracking()
+                .Where(k => k.AktifMi)
+                .ToListAsync();
             var bounds = BuildFakulteBolumsuzBirimTurMinMax(komisyonlar);
-            var atddikIds = komisyonlar
+
+            var atddikKomisyonlar = komisyonlar
                 .Where(k => KomisyonAtddikSayilir(k, bounds))
-                .Select(k => k.Id)
                 .ToList();
 
-            if (atddikIds.Count == 0) return new List<int>();
+            if (atddikKomisyonlar.Count == 0) return new List<int>();
+
+            List<int> atddikIds;
+            if (fakulteId.HasValue)
+            {
+                atddikIds = atddikKomisyonlar
+                    .Where(k => k.FakulteId == fakulteId.Value)
+                    .Select(k => k.Id)
+                    .ToList();
+
+                if (atddikIds.Count == 0)
+                {
+                    atddikIds = atddikKomisyonlar
+                        .Where(k => k.FakulteId == null)
+                        .Select(k => k.Id)
+                        .ToList();
+                }
+
+                if (atddikIds.Count == 0)
+                    atddikIds = atddikKomisyonlar.Select(k => k.Id).ToList();
+            }
+            else
+            {
+                atddikIds = atddikKomisyonlar.Select(k => k.Id).ToList();
+            }
 
             return await _context.KomisyonUyeleri.AsNoTracking()
                 .Where(ku => atddikIds.Contains(ku.KomisyonId) && ku.AktifMi)

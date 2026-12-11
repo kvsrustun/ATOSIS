@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using ATOSIS.Models;
 
@@ -9,7 +10,7 @@ namespace ATOSIS.Services
         Task BildirBirimKomisyonSonucAsync(Basvuru basvuru, int durumId);
         Task BildirAtddikSonucAsync(Basvuru basvuru, int durumId);
         Task BildirAtddikYeniBasvuruAsync(Basvuru basvuru);
-        Task BildirRevizeTamamlandiAsync(Basvuru basvuru, bool atddikRevize);
+        Task BildirRevizeTamamlandiAsync(Basvuru basvuru, bool atddikRevize, IEnumerable<int>? hedefKullaniciIdleri = null);
         Task BildirItirazGeldiAsync(Basvuru basvuru);
     }
 }
