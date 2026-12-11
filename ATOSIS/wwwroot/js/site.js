@@ -744,31 +744,36 @@ function initializeNotifications(config) {
     };
 
     // Çanı tıklayınca aç/kapat
+    const loadNotifications = () => {
+        fetch(config.notificationsUrl)
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    renderNotifications(data.notifications);
+                    if (data.unreadCount > 0) {
+                        badgeEl.textContent = data.unreadCount;
+                        badgeEl.classList.remove('d-none');
+                    } else {
+                        badgeEl.classList.add('d-none');
+                    }
+                }
+            }).catch(err => console.error("Bildirim yükleme hatası:", err));
+    };
+
+    // Sayfa açıldığında bildirim sayısını hemen çek
+    loadNotifications();
+
+    // Çanı tıklayınca aç/kapat
     bellBtn.addEventListener('click', function (e) {
         e.preventDefault();
-        e.stopPropagation(); 
+        e.stopPropagation();
 
         const isHidden = dropdown.classList.contains('d-none');
 
         if (isHidden) {
-            // Paneli Aç
             dropdown.classList.remove('d-none');
             bellBtn.classList.add('active');
-
-            // Verileri Çek
-            fetch(config.notificationsUrl)
-                .then(r => r.json())
-                .then(data => {
-                    if (data.success) {
-                        renderNotifications(data.notifications);
-                        if (data.unreadCount > 0) {
-                            badgeEl.textContent = data.unreadCount;
-                            badgeEl.classList.remove('d-none');
-                        } else {
-                            badgeEl.classList.add('d-none');
-                        }
-                    }
-                }).catch(err => console.error("Bildirim yükleme hatası:", err));
+            loadNotifications();
         } else {
             dropdown.classList.add('d-none');
             bellBtn.classList.remove('active');
@@ -2488,7 +2493,6 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
 
     const faaliyetler = Array.isArray(data.faaliyetler) ? data.faaliyetler : [];
     const tumDosyalar = Array.isArray(data.dosyalar) ? data.dosyalar : [];
-    window.__taslakRevizeCevaplari = {};
 
     if (faaliyetler.length === 0) {
         renderUserFilesWithNotes(tumDosyalar, 'userFilesList', false, isItemBasedRevision);
@@ -2496,10 +2500,7 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
     }
 
     container.innerHTML = '';
-
-    const hasTaslak = (txt) => typeof txt === 'string' && txt.split(/\r?\n/).some(s => s.trim().startsWith('[TASLAK]'));
-
-    if (data.durumId === 5 && faaliyetler.some(f => f.durum === 'Revize' && hasTaslak(f.revizeCevabi))) {
+    if (data.durumId === 5 && faaliyetler.some(f => f.durum === 'Revize' && f.revizeCevabi)) {
         const bilgi = document.createElement('div');
         bilgi.className = 'alert alert-info py-2 px-3 small d-flex justify-content-between align-items-center gap-2 mb-3';
         bilgi.innerHTML = `
@@ -2517,23 +2518,9 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
         const card = document.createElement('div');
         card.className = `border rounded p-3 mb-2 bg-white shadow-sm ${f.durum === 'Revize' ? 'border-warning' : ''}`;
 
-        let taslakMesaj = '';
-        if (f.revizeCevabi) {
-            const taslakSatir = f.revizeCevabi.split(/\r?\n/).find(s => s.trim().startsWith('[TASLAK]'));
-            if (taslakSatir) {
-                const mt = /^\[TASLAK\]\s*(?:\([^)]+\):?\s*)?(.*)$/.exec(taslakSatir.trim());
-                if (mt) taslakMesaj = (mt[1] || '').replace(/\\n/g, '\n');
-            }
-        }
-        if (taslakMesaj) window.__taslakRevizeCevaplari[f.id] = taslakMesaj;
-
-        const butonMetni = taslakMesaj
-            ? '<i class="bi bi-pencil-square me-1"></i> Revize Cevabını Düzenle'
-            : '<i class="bi bi-reply me-1"></i> Revize Cevabı Yaz';
-
         const revizeCevapButonu = (data.durumId === 5 && f.durum === 'Revize')
             ? `<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="writeRevizeCevabi(${f.id})">
-                   ${butonMetni}
+                   <i class="bi bi-reply me-1"></i> Revize Cevabı Yaz
                </button>`
             : '';
 
@@ -2565,12 +2552,9 @@ function renderUserFaaliyetVeDosyalar(data, isItemBasedRevision) {
 }
 
 async function writeRevizeCevabi(faaliyetId) {
-    const mevcutTaslak = (window.__taslakRevizeCevaplari && window.__taslakRevizeCevaplari[faaliyetId]) || '';
-
     const { value: cevap } = await Swal.fire({
-        title: mevcutTaslak ? 'Revize Cevabını Düzenle' : 'Revize Cevabı Yaz',
+        title: 'Revize Cevabı Yaz',
         input: 'textarea',
-        inputValue: mevcutTaslak,
         inputPlaceholder: 'Örn: İlgili makalenin istenen sayfaları görünecek şekilde güncellenmiştir.',
         showCancelButton: true,
         confirmButtonText: 'Taslağa Kaydet',
